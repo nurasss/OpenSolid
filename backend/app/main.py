@@ -11,6 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -117,7 +118,9 @@ from app.worker import enqueue_job
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # In-memory rebuild cache strictly keyed by (artifact_id, rev) so revisions NEVER leak across each other!
-_PART_CACHES: dict[tuple[str, int], PartRebuildCache] = {}
+# Each entry holds the snapshot version it shows. A published cache is never modified, only replaced.
+_PART_CACHES: dict[tuple[str, int], tuple[int, PartRebuildCache]] = {}
+_PART_CACHES_LOCK = Lock()
 
 
 @asynccontextmanager
@@ -220,11 +223,37 @@ def _rebuild_from_snapshot(
     artifact_id: str,
     snapshot: dict[str, Any],
     rev: int = 1,
-    use_cache: bool = True,
+    version: int | None = None,
 ):
+    """Rebuild a stored snapshot; without the snapshot version it was read at, the shared cache is not used."""
     feats = [Feature.from_dict(f) for f in snapshot.get("features", [])]
-    cache = _PART_CACHES.setdefault((artifact_id, rev), PartRebuildCache()) if use_cache else PartRebuildCache()
-    return rebuild_part(feats, cache=cache)
+    if version is None:
+        return rebuild_part(feats, cache=PartRebuildCache())
+    key = (artifact_id, rev)
+    cache = _private_cache(key)
+    rep = rebuild_part(feats, cache=cache)
+    with _PART_CACHES_LOCK:
+        # A slow reader must not replace what a later write has published
+        if key not in _PART_CACHES or _PART_CACHES[key][0] < version:
+            _PART_CACHES[key] = (version, cache)
+    return rep
+
+
+def _private_cache(key: tuple[str, int]) -> PartRebuildCache:
+    """Copy of the shared cache to compute on: a result may still be refused."""
+    cache = PartRebuildCache()
+    with _PART_CACHES_LOCK:
+        if (shared := _PART_CACHES.get(key)) is not None:
+            cache.entries, cache.last_valid_body = dict(shared[1].entries), shared[1].last_valid_body
+    return cache
+
+
+def _commit_and_publish_cache(db: Session, key: tuple[str, int], version: int, cache: PartRebuildCache) -> None:
+    """Commit a geometry write and show its cache as one step, so a later write cannot get in between."""
+    db.flush()  # may wait for the database, so not under the lock
+    with _PART_CACHES_LOCK:
+        db.commit()
+        _PART_CACHES[key] = (version, cache)
 
 
 def _ensure_rev_immutable_guard(art: Artifact, rev_row: Revision, trace_id: str, action: str) -> None:
@@ -356,6 +385,18 @@ def _claim_or_409(db: Session, principal: Principal, art: Artifact) -> int:
     except ConcurrentWriteError as exc:
         db.rollback()
         raise concurrent_write_problem(principal, art.artifact_id) from exc
+
+
+def _recheck_immutable_after_claim(db: Session, principal: Principal, art: Artifact, rev_row: Revision, action: str) -> None:
+    """A status change does not move the snapshot version, so it may have been committed since the first
+    check. The claim now holds the artifact row that every status change has to update.
+    """
+    db.refresh(rev_row, ["status"])
+    try:
+        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, action)
+    except ProblemError:
+        db.rollback()
+        raise
 
 
 def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[str, Any]:
@@ -557,7 +598,7 @@ def api_create_artifact(
     ghash: str | None = None
     release_blocked = False
     if kind == "part" and snapshot.get("features"):
-        rep = _rebuild_from_snapshot(aid, snapshot, rev=1, use_cache=False)
+        rep = _rebuild_from_snapshot(aid, snapshot, rev=1)
         release_blocked = rep.release_blocked
         if rep.body is not None:
             metrics = rep.body.to_metrics_dict()
@@ -689,7 +730,7 @@ def get_artifact(
     rev_row = _get_latest_revision(db, art, rev=rev)
     data = _serialize_artifact(art, rev_row)
     if art.kind == "part" and rev_row.snapshot.get("features"):
-        rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
+        rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
         data["rebuild"] = rep.to_dict()
         if rep.body is not None:
             data["mesh"] = tessellate_body(rep.body)
@@ -800,7 +841,7 @@ def create_revision(
     ghash: str | None = None
     new_rev = art.current_rev + 1
     if art.kind == "part" and snapshot.get("features"):
-        rep = _rebuild_from_snapshot(art.artifact_id, snapshot, rev=new_rev, use_cache=False)
+        rep = _rebuild_from_snapshot(art.artifact_id, snapshot, rev=new_rev)
         release_blocked = rep.release_blocked
         if rep.body is not None:
             metrics = rep.body.to_metrics_dict()
@@ -920,7 +961,8 @@ def api_rebuild_part(
             raise _edit_conflict_problem(db, principal, artifact_id, expected_rev, expected_ver, payload)
 
     feats = [Feature.from_dict(f) for f in raw_features]
-    cache = PartRebuildCache() if preview_only else _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
+    cache_key = (art.artifact_id, rev_row.rev)
+    cache = PartRebuildCache() if preview_only else _private_cache(cache_key)
     rep = rebuild_part(feats, cache=cache)
 
     snap_preview = dict(rev_row.snapshot)
@@ -959,14 +1001,7 @@ def api_rebuild_part(
             raise _edit_conflict_problem(
                 db, principal, artifact_id, observed_rev, observed_ver, payload
             ) from exc
-        # A status change does not move the snapshot version, so it may have been committed since the
-        # first check. The claim now holds the artifact row that every status change has to update.
-        db.refresh(rev_row, ["status"])
-        try:
-            _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
-        except ProblemError:
-            db.rollback()
-            raise
+        _recheck_immutable_after_claim(db, principal, art, rev_row, "rebuild")
         rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
         resp["snapshotVersion"] = new_snap_ver
@@ -999,7 +1034,7 @@ def api_rebuild_part(
             new_rev=observed_rev,
             meta={"ok": rep.ok, "releaseBlocked": rep.release_blocked, "snapshotVersion": new_snap_ver},
         )
-        db.commit()
+        _commit_and_publish_cache(db, cache_key, new_snap_ver, cache)
     return resp
 
 
@@ -1018,23 +1053,14 @@ def api_rebind_part(
     feature_id = str(payload["featureId"])
     new_face_ref = payload["newFaceRef"]
     feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
-    # Work on a copy: the shared cache may only show geometry that was committed
     cache_key = (art.artifact_id, rev_row.rev)
-    shared, cache = _PART_CACHES.get(cache_key), PartRebuildCache()
-    if shared is not None:
-        cache.entries, cache.last_valid_body = dict(shared.entries), shared.last_valid_body
+    cache = _private_cache(cache_key)
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
 
     snap = dict(rev_row.snapshot)
     snap["features"] = [f.to_dict() for f in feats]
     new_ver = _claim_or_409(db, principal, art)
-    # As in rebuild: a status change does not move the snapshot version, so check again under the claim
-    db.refresh(rev_row, ["status"])
-    try:
-        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebind")
-    except ProblemError:
-        db.rollback()
-        raise
+    _recheck_immutable_after_claim(db, principal, art, rev_row, "rebind")
     rev_row.snapshot = snap
     rev_row.release_blocked = rep.release_blocked
     out: dict[str, Any] = {"rebuild": rep.to_dict(), "snapshotVersion": new_ver}
@@ -1060,8 +1086,7 @@ def api_rebind_part(
         new_rev=art.current_rev,
         meta={"featureId": feature_id, "newFaceRef": new_face_ref.get("canonical", "")},
     )
-    db.commit()
-    _PART_CACHES[cache_key] = cache
+    _commit_and_publish_cache(db, cache_key, new_ver, cache)
     return out
 
 
@@ -1076,7 +1101,7 @@ def api_get_face_loops(
     """Return exact OCCT planar face loops & thickness for UI previews and X32 transfers."""
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art, rev=rev)
-    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
     if face_ref:
@@ -1118,7 +1143,7 @@ def api_confirm_contour(
             "Rebind broken features and rebuild cleanly.",
             trace_id=principal.trace_id,
         )
-    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
 
@@ -1175,7 +1200,7 @@ def api_export_part(
     require_permission(principal, "export")
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art, rev=rev)
-    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No body to export", "Rebuild part first.", "Fix geometry.", trace_id=principal.trace_id)
 
@@ -1306,7 +1331,9 @@ def api_get_bom(
             part_art, part_rev_row = _load_part_revision_or_404(db, principal, occ.part_id, occ.part_rev)
             vol = part_rev_row.metrics.get("volumeMm3")
             if vol is None and part_rev_row.snapshot.get("features"):
-                rep = _rebuild_from_snapshot(part_art.artifact_id, part_rev_row.snapshot, rev=part_rev_row.rev)
+                rep = _rebuild_from_snapshot(
+                    part_art.artifact_id, part_rev_row.snapshot, rev=part_rev_row.rev, version=snapshot_version_of(part_art)
+                )
                 vol = rep.body.volume_mm3 if rep.body is not None else 0.0
             part_vols[rkey] = float(vol or 0.0)
     lines = compute_bom(occs, part_vols)
@@ -1352,6 +1379,7 @@ def api_add_occurrence(
     occs.append(new_occ)
     snap["occurrences"] = occs
     _claim_or_409(db, principal, art)
+    _recheck_immutable_after_claim(db, principal, art, rev_row, "add_occurrence")
     rev_row.snapshot = snap
     log_audit(db, principal, "assembly.occurrence.add", "artifact", art.artifact_id, new_rev=art.current_rev, meta={"occId": occ_id, "partId": part_id, "partRev": part_rev})
     db.commit()
@@ -1384,6 +1412,7 @@ def api_update_occurrence(
             found[k] = payload[k]
     snap["occurrences"] = occs
     _claim_or_409(db, principal, art)
+    _recheck_immutable_after_claim(db, principal, art, rev_row, "update_occurrence")
     rev_row.snapshot = snap
     db.commit()
     return found
@@ -1428,7 +1457,7 @@ def api_solve_assembly(
         rev_key = f"{o.part_id}@{o.part_rev}"
         if rev_key not in bodies_by_rev:
             part_art, prev = _load_part_revision_or_404(db, principal, o.part_id, o.part_rev)
-            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev)
+            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev, version=snapshot_version_of(part_art))
             if rep.body is None:
                 raise ProblemError(409, "PART_BODY_INVALID", "Referenced part body invalid", f"Cannot build '{rev_key}'.", "Fix broken features on referenced part revision.", trace_id=principal.trace_id)
             bodies_by_rev[rev_key] = rep.body
@@ -1476,7 +1505,7 @@ def api_section_assembly(
         cache_key = (pid, prev_no)
         if cache_key not in meshes:
             part_art, prev = _load_part_revision_or_404(db, principal, pid, prev_no)
-            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev)
+            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev, version=snapshot_version_of(part_art))
             if rep.body is None:
                 raise ProblemError(
                     409,
