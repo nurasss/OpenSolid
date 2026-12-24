@@ -153,6 +153,7 @@ class BodyResult:
     is_valid: bool
     face_summaries: list[FaceSummary] = field(default_factory=list)
     edge_summaries: list[EdgeSummary] = field(default_factory=list)
+    metrics_computed: bool = True
 
     def to_metrics_dict(self) -> dict[str, Any]:
         return {
@@ -574,6 +575,7 @@ def wrap_body_result(
             is_valid=True,
             face_summaries=[],
             edge_summaries=[],
+            metrics_computed=False,
         )
     new_reg, face_sums, edge_sums = _rebuild_summaries_and_registry(
         shape, feature_id, prev_registry, op=op

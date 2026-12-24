@@ -43,6 +43,19 @@ function parsePartIdFromPath(path: string): string {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
+function fnv1aHex(str: string): string {
+  let h1 = 0xdeadbeef ^ str.length;
+  let h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 function normalizeLegacyOutboxEntry(raw: Partial<OutboxEntry>): OutboxEntry {
   const path = typeof raw.path === 'string' ? raw.path : '';
   const artifactId = (raw.artifactId && raw.artifactId.trim()) || parsePartIdFromPath(path);
@@ -313,12 +326,15 @@ export function App() {
       if (offline) {
         const resolvedArtifactId = target?.artifactId || parsePartIdFromPath(path);
         const resolvedProjectId = target?.projectId ?? projectId;
-        const rawBody = JSON.stringify({
+        const resolvedBaseRev = target?.baseRev ?? part?.currentRev ?? null;
+        const resolvedSnapVer = target?.snapshotVersion ?? part?.snapshotVersion ?? null;
+        const canonicalPayload = JSON.stringify({
           orgId: auth.orgId,
           userId: auth.userId,
           projectId: resolvedProjectId,
           artifactId: resolvedArtifactId,
-          baseRev: target?.baseRev ?? part?.currentRev ?? null,
+          baseRev: resolvedBaseRev,
+          snapshotVersion: resolvedSnapVer,
           body,
         });
         const entry: OutboxEntry = {
@@ -328,14 +344,14 @@ export function App() {
           userId: auth.userId,
           projectId: resolvedProjectId,
           artifactId: resolvedArtifactId,
-          baseRev: target?.baseRev ?? part?.currentRev ?? null,
-          snapshotVersion: target?.snapshotVersion ?? null,
+          baseRev: resolvedBaseRev,
+          snapshotVersion: resolvedSnapVer,
           operationKind: 'rebuild_part',
           method: 'POST',
           path,
           body,
           idempotencyKey: `idem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          fingerprint: rawBody.length.toString(16),
+          fingerprint: fnv1aHex(canonicalPayload),
           createdAtUtc: new Date().toISOString(),
           attempts: 0,
           nextRetryAt: Date.now(),
@@ -347,10 +363,10 @@ export function App() {
       }
       await fn();
     },
-    [offline, auth.orgId, auth.userId, projectId, part?.currentRev, dict.labelOfflineQueue],
+    [offline, auth.orgId, auth.userId, projectId, part?.currentRev, part?.snapshotVersion, dict.labelOfflineQueue],
   );
 
-  // Flush outbox strictly using each command's immutable stored target (OFF-01..04).
+  // Flush outbox strictly using each command's immutable stored target & version preconditions (OFF-01..04).
   // NEVER substitutes the currently selected part, project, or user!
   const flushOutbox = useCallback(async () => {
     if (offline || outbox.length === 0) return;
@@ -360,7 +376,6 @@ export function App() {
         remaining.push(item);
         continue;
       }
-      // Do NOT send another user's or organization's queued commands!
       if (item.orgId && item.orgId !== auth.orgId) {
         remaining.push({ ...item, status: 'paused_auth', lastError: 'Queued for another organization.' });
         continue;
@@ -379,7 +394,18 @@ export function App() {
         continue;
       }
       try {
-        await api.rebuildPart(auth, targetId, (item.body as { features?: unknown[] }).features || []);
+        await api.rebuildPart(
+          auth,
+          targetId,
+          (item.body as { features?: unknown[] }).features || [],
+          false,
+          undefined,
+          {
+            expectedRev: item.baseRev ?? null,
+            expectedSnapshotVersion: item.snapshotVersion ?? null,
+            idempotencyKey: item.idempotencyKey,
+          },
+        );
       } catch (err) {
         if (err instanceof ApiProblemError) {
           const st = err.problem.status;
@@ -392,6 +418,7 @@ export function App() {
             continue;
           }
           if (st === 404 || st === 409 || st === 412 || st === 422) {
+            handleProblem(err);
             remaining.push({
               ...item,
               status: 'needs_resolution',
@@ -413,7 +440,7 @@ export function App() {
     if (remaining.length < outbox.length) {
       await refreshProjectState(projectId, activePartId, activeAsmId);
     }
-  }, [offline, outbox, auth, projectId, activePartId, activeAsmId, refreshProjectState]);
+  }, [offline, outbox, auth, projectId, activePartId, activeAsmId, refreshProjectState, handleProblem]);
 
   useEffect(() => {
     if (!offline && outbox.some((i) => i.status === 'pending')) {

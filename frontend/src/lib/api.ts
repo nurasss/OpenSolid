@@ -127,11 +127,38 @@ export const api = {
     features: unknown[],
     preview = false,
     sketches?: Record<string, SketchDoc>,
-  ) =>
-    reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebuild`, auth, {
+    opts?: {
+      expectedRev?: number | null;
+      expectedSnapshotVersion?: number | null;
+      idempotencyKey?: string;
+    },
+  ) => {
+    const extraHeaders: Record<string, string> = {};
+    if (opts?.expectedRev !== undefined && opts?.expectedRev !== null) {
+      extraHeaders['If-Match'] = `"${opts.expectedRev}"`;
+    }
+    if (opts?.expectedSnapshotVersion !== undefined && opts?.expectedSnapshotVersion !== null) {
+      extraHeaders['X-Snapshot-Version'] = String(opts.expectedSnapshotVersion);
+    }
+    if (opts?.idempotencyKey) {
+      extraHeaders['Idempotency-Key'] = opts.idempotencyKey;
+    }
+    return reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebuild`, auth, {
       method: 'POST',
-      body: JSON.stringify({ features, preview, ...(sketches ? { sketches } : {}) }),
-    }),
+      headers: extraHeaders,
+      body: JSON.stringify({
+        features,
+        preview,
+        ...(sketches ? { sketches } : {}),
+        ...(opts?.expectedRev !== undefined && opts?.expectedRev !== null
+          ? { expectedRev: opts.expectedRev }
+          : {}),
+        ...(opts?.expectedSnapshotVersion !== undefined && opts?.expectedSnapshotVersion !== null
+          ? { expectedSnapshotVersion: opts.expectedSnapshotVersion }
+          : {}),
+      }),
+    });
+  },
 
   rebindPart: (auth: ApiAuth, artifactId: string, featureId: string, newFaceRef: unknown) =>
     reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebind`, auth, {

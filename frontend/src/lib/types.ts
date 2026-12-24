@@ -156,6 +156,7 @@ export interface ArtifactData {
   materialCode: string;
   currentRev: number;
   rev?: number;
+  snapshotVersion?: number;
   status: string;
   isStale: boolean;
   staleReason?: string | null;

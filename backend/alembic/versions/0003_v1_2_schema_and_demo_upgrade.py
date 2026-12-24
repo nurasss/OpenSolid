@@ -45,11 +45,19 @@ def _is_unmodified_v10_demo(conn: sa.Connection) -> tuple[bool, dict[str, Any] |
     ):
         return False, None, "plate1_metadata_modified"
 
+    if plate1["status"] != "draft":
+        return False, None, f"plate1_protected_status:{plate1['status']}"
+
     p1_revs = conn.execute(
-        sa.text("SELECT rev, status, metrics, snapshot FROM revisions WHERE artifact_id = 'part_plate_01' ORDER BY rev")
+        sa.text(
+            "SELECT rev, status, decision_signature, metrics, snapshot "
+            "FROM revisions WHERE artifact_id = 'part_plate_01' ORDER BY rev"
+        )
     ).mappings().all()
     if len(p1_revs) != 1 or p1_revs[0]["rev"] != 1:
         return False, None, "plate1_has_user_revisions"
+    if p1_revs[0]["status"] != "draft" or p1_revs[0]["decision_signature"] is not None:
+        return False, None, "plate1_rev1_protected"
 
     p1_metrics = p1_revs[0]["metrics"]
     if isinstance(p1_metrics, str):
@@ -65,14 +73,25 @@ def _is_unmodified_v10_demo(conn: sa.Connection) -> tuple[bool, dict[str, Any] |
     if plate2 is not None:
         return False, None, "plate2_already_present"
 
-    asm_rev = conn.execute(
-        sa.text(
-            "SELECT id, org_id, artifact_id, rev, status, snapshot, author_id "
-            "FROM revisions WHERE artifact_id = 'asm_plates_01' AND rev = 1"
-        )
+    asm_art = conn.execute(
+        sa.text("SELECT artifact_id, status FROM artifacts WHERE artifact_id = 'asm_plates_01'")
     ).mappings().first()
-    if asm_rev is None:
-        return False, None, "missing_asm_rev1"
+    if asm_art is None:
+        return False, None, "missing_asm_artifact"
+    if asm_art["status"] != "draft":
+        return False, None, f"asm_artifact_protected_status:{asm_art['status']}"
+
+    asm_revs = conn.execute(
+        sa.text(
+            "SELECT id, org_id, artifact_id, rev, status, decision_signature, snapshot, author_id "
+            "FROM revisions WHERE artifact_id = 'asm_plates_01' ORDER BY rev"
+        )
+    ).mappings().all()
+    if len(asm_revs) != 1 or asm_revs[0]["rev"] != 1:
+        return False, None, "asm_has_multiple_revisions"
+    asm_rev = asm_revs[0]
+    if asm_rev["status"] != "draft" or asm_rev["decision_signature"] is not None:
+        return False, None, "asm_rev1_protected"
 
     snap = asm_rev["snapshot"]
     if isinstance(snap, str):
@@ -88,7 +107,7 @@ def _is_unmodified_v10_demo(conn: sa.Connection) -> tuple[bool, dict[str, Any] |
     if occ_map["occ_4"].get("partId") != "part_plate_01" or occ_map["occ_4"].get("partRev") != 2:
         return False, None, "occ4_not_legacy_broken_ref"
 
-    return True, dict(asm_rev, snapshot_dict=snap, org_id=plate1["org_id"], project_id=plate1["project_id"], author_id=asm_rev["author_id"]), "exact_v10_demo"
+    return True, dict(asm_rev, snapshot_dict=snap, org_id=plate1["org_id"], project_id=plate1["project_id"], author_id=asm_rev["author_id"]), "exact_v10_draft_demo"
 
 
 def _repair_factory_demo(conn: sa.Connection) -> None:

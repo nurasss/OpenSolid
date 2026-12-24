@@ -23,6 +23,7 @@ from app.cad.kernel import (
     op_face_split,
     op_fillet,
     op_revolve,
+    wrap_body_result,
 )
 from app.cad.topo_naming import TopoRef
 from app.core.units import to_mm
@@ -406,6 +407,13 @@ def rebuild_part(
                 if pid not in needs_full_body:
                     topo_stack.append(pid)
 
+    # Count external children per feature so cut batching NEVER swallows a branch parent!
+    consumer_count: dict[str, int] = {}
+    for f in ordered:
+        if f.state != "SUPPRESSED":
+            for pid in f.parent_ids:
+                consumer_count[pid] = consumer_count.get(pid, 0) + 1
+
     recomputed: list[str] = []
     cached_ids: list[str] = []
     broken_ids: list[str] = []
@@ -414,7 +422,7 @@ def rebuild_part(
 
     bodies: dict[str, BodyResult] = {}
     hashes: dict[str, str] = {}
-    downstream_dirty = False
+    dirty_ids: set[str] = set()
     broken_ancestors: set[str] = set()
     latest_valid_body: BodyResult | None = None
 
@@ -445,19 +453,31 @@ def rebuild_part(
         in_hash = _feature_input_hash(feat, parent_hashes, sk_payload)
 
         cached_entry = cache.entries.get(fid)
-        if not downstream_dirty and cached_entry is not None and cached_entry[0] == in_hash:
-            bodies[fid] = cached_entry[1]
+        parent_dirty = any(pid in dirty_ids for pid in feat.parent_ids)
+        if not parent_dirty and cached_entry is not None and cached_entry[0] == in_hash:
+            c_body = cached_entry[1]
+            # NEVER return an intermediate deferred-metrics body as final!
+            if fid in needs_full_body and not c_body.metrics_computed:
+                c_body = wrap_body_result(
+                    c_body.body_id,
+                    c_body.shape,
+                    fid,
+                    prev_registry=c_body.registry,
+                    compute_metrics=True,
+                )
+                cache.entries[fid] = (in_hash, c_body)
+            bodies[fid] = c_body
             hashes[fid] = in_hash
-            feat.result_body_id = cached_entry[1].body_id
+            feat.result_body_id = c_body.body_id
             feat.state = "VALID"
             feat.diagnostics = None
             states[fid] = "VALID"
             cached_ids.append(fid)
-            latest_valid_body = cached_entry[1]
+            latest_valid_body = c_body
             i += 1
             continue
 
-        # Check if we can batch a linear chain of >= 2 consecutive simple cuts via exact multi-tool OCCT cut
+        # Check if we can batch a linear chain of >= 3 consecutive simple cuts with NO branch consumers
         def _is_batchable_cut(f: Feature, expected_parent: str | None) -> bool:
             if f.kind != "cut" or f.state == "SUPPRESSED":
                 return False
@@ -471,7 +491,12 @@ def rebuild_part(
             return prof is not None
 
         base_body = bodies.get(feat.parent_ids[-1]) if feat.parent_ids else None
-        if base_body is not None and _is_batchable_cut(feat, None) and fid not in needs_full_body:
+        if (
+            base_body is not None
+            and _is_batchable_cut(feat, None)
+            and fid not in needs_full_body
+            and consumer_count.get(fid, 0) <= 1
+        ):
             batch: list[Feature] = [feat]
             j = i + 1
             while j < n_ord:
@@ -479,11 +504,11 @@ def rebuild_part(
                 if not _is_batchable_cut(nxt, batch[-1].feature_id):
                     break
                 batch.append(nxt)
-                if nxt.feature_id in needs_full_body:
+                # Stop batch if this node needs full metrics OR has multiple children (branch point!)
+                if nxt.feature_id in needs_full_body or consumer_count.get(nxt.feature_id, 0) > 1:
                     break
                 j += 1
             if len(batch) >= 3:
-                downstream_dirty = True
                 try:
                     tool_shapes = []
                     for bf in batch:
@@ -508,6 +533,7 @@ def rebuild_part(
                         b_sk = sketch_map.get(bf.sketch_id) if bf.sketch_id else None
                         b_hash = _feature_input_hash(bf, b_ph, b_sk)
                         hashes[bf.feature_id] = b_hash
+                        dirty_ids.add(bf.feature_id)
                         bf.result_body_id = f"body_{bf.feature_id}"
                         bf.state = "VALID"
                         bf.diagnostics = None
@@ -518,16 +544,14 @@ def rebuild_part(
                             cache.entries[bf.feature_id] = (b_hash, final_body)
                             latest_valid_body = final_body
                         else:
-                            # Mark intermediate cache entry invalid so partial edits recompute safely
                             cache.entries.pop(bf.feature_id, None)
                     i = i + len(batch)
                     continue
                 except KernelError:
-                    # Fall back to single-feature execution for precise per-feature diagnostics
                     pass
 
-        # Recompute this feature and mark downstream dirty
-        downstream_dirty = True
+        # Recompute this feature and mark ONLY its descendants dirty (not independent sibling branches!)
+        dirty_ids.add(fid)
         body, diag = _execute_feature(
             feat,
             base_body,

@@ -227,19 +227,21 @@ def main() -> None:
     ack_cmd_p95 = p95(cmd_preview_ack_ms)
 
     report = {
-        "version": "1.2.0",
+        "version": "1.2.0-rc2",
         "host": host_info,
         "methodology": (
-            "PERF-02: 3 warmups + 30 measured runs for incremental 50-feature rebuild, "
-            "100-occurrence section, and real FastAPI HTTP command ack; "
-            "3 warmups + 5 measured runs for full uncached 50-feature rebuild; cold start separate subprocess."
+            "PERF-02: 3 warmups + 30 measured runs for full uncached 50-feature rebuild, "
+            "incremental 50-feature rebuild, 100-occurrence section, and real FastAPI HTTP command ack; "
+            "cold start measured in separate subprocess."
         ),
         "metrics": {
             "coldStartMs": round(cold_start_ms, 2),
             "coldStartTargetMs": 5000.0,
             "coldStartPass": cold_start_ms <= 5000.0,
             "full50FeatureUncachedMs": round(uncached_samples_ms[-1], 2),
+            "full50FeatureUncachedMedianMs": round(float(np.median(np.array(uncached_samples_ms, dtype=float))), 2),
             "full50FeatureUncachedP95Ms": round(uncached_p95, 2),
+            "full50FeatureUncachedMaxMs": round(float(np.max(np.array(uncached_samples_ms, dtype=float))), 2),
             "full50FeatureUncachedRuns": len(uncached_samples_ms),
             "full50FeatureUncachedPass": uncached_p95 <= 3000.0,
             "rebuild50FeatureIncrementalP95Ms": round(incr_p95, 2),
@@ -259,9 +261,16 @@ def main() -> None:
             "memoryGrowthTargetPct": 10.0,
             "memoryGrowthPass": mem_growth_pct <= 10.0,
         },
+        "rawSamplesMs": {
+            "full50FeatureUncached": [round(x, 2) for x in uncached_samples_ms],
+            "rebuild50FeatureIncremental": [round(x, 2) for x in rebuild_samples_ms],
+            "section100Occurrences": [round(x, 2) for x in section_samples_ms],
+            "httpReadAck": [round(x, 2) for x in read_ack_ms],
+            "httpPreviewRebuildAck": [round(x, 2) for x in cmd_preview_ack_ms],
+        },
         "note": (
             "All HTTP command ack timings hit real FastAPI endpoints via TestClient (in-process ASGI) with real SQLite + OCCT. "
-            "Full uncached 50-feature rebuild is reported honestly alongside cached incremental tail edit."
+            "Full uncached 50-feature rebuild uses a fresh empty PartRebuildCache on every single run."
         ),
     }
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

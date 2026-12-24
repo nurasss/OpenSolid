@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -383,6 +385,33 @@ def _validate_x32_against_confirmed_body(
     return expected_loops
 
 
+def _canonical_event_fingerprint(
+    *,
+    schema_version: str,
+    project_id: str,
+    source_app: str,
+    source_artifact_id: str,
+    source_rev: int,
+    target_app: str,
+    kind: str,
+    payload: dict[str, Any],
+) -> str:
+    canonical = json.dumps(
+        {
+            "schemaVersion": schema_version,
+            "projectId": project_id,
+            "source": {"app": source_app, "artifactId": source_artifact_id, "rev": source_rev},
+            "target": target_app,
+            "kind": kind,
+            "payload": payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def propose_transfer(
     db: Session,
     principal: Principal,
@@ -405,7 +434,7 @@ def propose_transfer(
             trace_id=principal.trace_id,
         )
 
-    # Duplicate retry detection by (org_id, event_id)
+    # Duplicate retry detection by (org_id, event_id) with strict payload fingerprint verification
     event_id = str(envelope["eventId"])
     existing = db.execute(
         select(Transfer).where(
@@ -414,6 +443,37 @@ def propose_transfer(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        incoming_norm = _normalize_route_payload(route_id, envelope["payload"], principal.trace_id)
+        incoming_fp = _canonical_event_fingerprint(
+            schema_version=str(envelope.get("schemaVersion", "")),
+            project_id=str(envelope.get("projectId", "")),
+            source_app=str(envelope["source"]["app"]),
+            source_artifact_id=str(envelope["source"]["artifactId"]),
+            source_rev=int(envelope["source"]["rev"]),
+            target_app=str(envelope["target"]),
+            kind=str(envelope["kind"]),
+            payload={**incoming_norm, "semantics": semantics},
+        )
+        stored_fp = _canonical_event_fingerprint(
+            schema_version=str(existing.schema_version),
+            project_id=str(existing.project_id),
+            source_app=str(existing.source_app),
+            source_artifact_id=str(existing.source_artifact_id),
+            source_rev=int(existing.source_rev),
+            target_app=str(existing.target_app),
+            kind=str(existing.kind),
+            payload=existing.payload,
+        )
+        if incoming_fp != stored_fp:
+            raise ProblemError(
+                409,
+                "EVENT_CONFLICT",
+                "Duplicate eventId with different content",
+                f"Event '{event_id}' was already recorded with different payload or metadata.",
+                "Use a new unique eventId for a changed proposal, or replay the exact original envelope.",
+                trace_id=principal.trace_id,
+                diagnostics={"existingTransferId": existing.transfer_id},
+            )
         return 200, serialize_transfer(existing, replayed=True)
 
     src = envelope["source"]

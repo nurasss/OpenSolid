@@ -88,6 +88,8 @@ def collect_targets() -> list[Path]:
         "src-tauri/Cargo.toml",
         "src-tauri/tauri.conf.json",
         "qa/OpenSolid-TZ-QA.csv",
+        "qa/v1.2.0-rc2/Results.csv",
+        "qa/v1.2.0-rc2/completeness.json",
     ):
         p = ROOT / rel
         if p.is_file() and p not in targets:
@@ -118,7 +120,7 @@ def main() -> None:
 
     provenance = {
         "product": "OpenSolid",
-        "version": "1.2.0",
+        "version": "1.2.0-rc2",
         "organization": "NURAS LABS",
         "commit": git_head(),
         "builtAtUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

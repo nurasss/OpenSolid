@@ -81,6 +81,7 @@ fn find_repo_backend() -> Option<(PathBuf, PathBuf)> {
         candidates.push(cwd.join("backend"));
         candidates.push(cwd.join("../backend"));
     }
+    candidates.push(PathBuf::from("/usr/share/opensolid/backend"));
 
     for backend_dir in candidates {
         if !backend_dir.join("app").join("main.py").is_file() {

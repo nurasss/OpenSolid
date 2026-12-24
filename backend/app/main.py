@@ -125,7 +125,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.2.0",
+    version="1.2.0-rc2",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -251,6 +251,7 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
         "confirmedContourHash": art.confirmed_contour_hash,
         "confirmedContourFaceRef": art.confirmed_contour_face_ref,
         "confirmedContourData": art.confirmed_contour_data,
+        "snapshotVersion": int(getattr(art, "snapshot_version", 1) or 1),
         "updatedAt": (
             art.updated_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
             if art.updated_at and art.updated_at.tzinfo is None
@@ -275,7 +276,7 @@ def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.2.0",
+        "version": "1.2.0-rc2",
         "localMode": is_local_mode(),
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
@@ -292,7 +293,7 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
         return JSONResponse(status_code=503, content={"status": "unavailable", "db": "down"})
     return JSONResponse(
         status_code=200,
-        content={"status": "ready", "db": "ok", "version": "1.2.0", "localMode": is_local_mode()},
+        content={"status": "ready", "db": "ok", "version": "1.2.0-rc2", "localMode": is_local_mode()},
     )
 
 
@@ -767,6 +768,9 @@ def api_solve_sketch(
 def api_rebuild_part(
     artifact_id: str,
     payload: dict[str, Any],
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    x_snapshot_version: str | None = Header(default=None, alias="X-Snapshot-Version"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -776,8 +780,106 @@ def api_rebuild_part(
     raw_features = payload.get("features", rev_row.snapshot.get("features", []))
     preview_only = bool(payload.get("preview", False))
 
+    scope = f"POST:/v1/parts/{artifact_id}/rebuild"
+    fingerprint = compute_semantic_fingerprint(
+        {
+            "artifactId": artifact_id,
+            "features": raw_features,
+            "sketches": payload.get("sketches"),
+            "expectedRev": payload.get("expectedRev"),
+            "expectedSnapshotVersion": payload.get("expectedSnapshotVersion"),
+        }
+    )
+
     if not preview_only:
         _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
+
+        # 1. Idempotency check BEFORE precondition check (SYNC-12)
+        if idempotency_key:
+            replayed = check_idempotency(
+                db, principal.org_id, scope, idempotency_key, fingerprint, principal.trace_id
+            )
+            if replayed is not None:
+                _code, body = replayed
+                return {**body, "replayed": True}
+
+        # 2. Check expected revision (If-Match header OR body expectedRev)
+        expected_rev: int | None = None
+        if if_match is not None:
+            try:
+                expected_rev = parse_if_match_rev(if_match)
+            except ValueError as exc:
+                raise ProblemError(
+                    422,
+                    "INVALID_IF_MATCH",
+                    "Invalid If-Match header",
+                    str(exc),
+                    'Provide a valid integer revision tag (e.g. "1").',
+                    trace_id=principal.trace_id,
+                ) from exc
+        elif payload.get("expectedRev") is not None:
+            expected_rev = int(payload["expectedRev"])
+
+        expected_snap_ver: int | None = None
+        if x_snapshot_version is not None:
+            try:
+                expected_snap_ver = int(x_snapshot_version.strip('"'))
+            except ValueError as exc:
+                raise ProblemError(
+                    422,
+                    "INVALID_SNAPSHOT_VERSION",
+                    "Invalid X-Snapshot-Version header",
+                    str(exc),
+                    "Provide an integer snapshot version.",
+                    trace_id=principal.trace_id,
+                ) from exc
+        elif payload.get("expectedSnapshotVersion") is not None:
+            expected_snap_ver = int(payload["expectedSnapshotVersion"])
+
+        cur_snap_ver = int(getattr(art, "snapshot_version", 1) or 1)
+        rev_mismatch = expected_rev is not None and expected_rev != art.current_rev
+        snap_mismatch = expected_snap_ver is not None and expected_snap_ver != cur_snap_ver
+        if rev_mismatch or snap_mismatch:
+            base_row = (
+                db.execute(
+                    select(Revision).where(
+                        Revision.artifact_id == art.artifact_id,
+                        Revision.rev == expected_rev,
+                    )
+                ).scalar_one_or_none()
+                if expected_rev is not None
+                else None
+            )
+            local_snap = dict(rev_row.snapshot)
+            local_snap["features"] = raw_features
+            cfl = create_conflict(
+                db,
+                principal.org_id,
+                art.artifact_id,
+                base_rev=expected_rev if expected_rev is not None else art.current_rev,
+                server_rev=art.current_rev,
+                base_snapshot=base_row.snapshot if base_row else {},
+                local_snapshot=local_snap,
+                server_snapshot=rev_row.snapshot,
+            )
+            db.commit()
+            raise ProblemError(
+                412,
+                "PRECONDITION_FAILED",
+                "Base revision or snapshot version has changed",
+                (
+                    f"Expected rev={expected_rev}/snap={expected_snap_ver}, "
+                    f"but server is rev={art.current_rev}/snap={cur_snap_ver}. "
+                    f"Conflict '{cfl.conflict_id}' recorded."
+                ),
+                "Open Conflict Review to compare, save a copy, or manually merge.",
+                trace_id=principal.trace_id,
+                diagnostics={
+                    "conflictId": cfl.conflict_id,
+                    "serverRev": art.current_rev,
+                    "serverSnapshotVersion": cur_snap_ver,
+                },
+            )
 
     feats = [Feature.from_dict(f) for f in raw_features]
     cache = PartRebuildCache() if preview_only else _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
@@ -790,6 +892,15 @@ def api_rebuild_part(
 
     resp: dict[str, Any] = {"rebuild": rep.to_dict(), "preview": preview_only}
     if rep.body is not None:
+        if not rep.body.metrics_computed:
+            raise ProblemError(
+                500,
+                "INCOMPLETE_METRICS",
+                "Body metrics were not finalized",
+                "Refusing to return or persist an intermediate unfinalized body.",
+                "Retry rebuild cleanly.",
+                trace_id=principal.trace_id,
+            )
         metrics = rep.body.to_metrics_dict()
         resp["metrics"] = metrics
         resp["mesh"] = tessellate_body(rep.body)
@@ -798,6 +909,9 @@ def api_rebuild_part(
     if not preview_only:
         rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
+        art.snapshot_version = int(getattr(art, "snapshot_version", 1) or 1) + 1
+        resp["snapshotVersion"] = art.snapshot_version
+        resp["rev"] = art.current_rev
         if rep.body is not None:
             new_hash = resp["geometryHash"]
             if art.confirmed_contour_hash and new_hash != art.confirmed_contour_hash:
@@ -814,6 +928,8 @@ def api_rebuild_part(
             art.confirmed_contour_hash = None
             art.confirmed_contour_face_ref = None
             art.confirmed_contour_data = None
+        if idempotency_key:
+            store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 200, resp)
         log_audit(
             db,
             principal,
@@ -822,7 +938,7 @@ def api_rebuild_part(
             target_id=art.artifact_id,
             prev_rev=art.current_rev,
             new_rev=art.current_rev,
-            meta={"ok": rep.ok, "releaseBlocked": rep.release_blocked},
+            meta={"ok": rep.ok, "releaseBlocked": rep.release_blocked, "snapshotVersion": art.snapshot_version},
         )
         db.commit()
     return resp

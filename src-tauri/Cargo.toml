@@ -1,6 +1,6 @@
 [package]
 name = "opensolid-desktop"
-version = "1.2.0"
+version = "1.2.0-rc2"
 description = "OpenSolid v1.1 Desktop App (Tauri v2 shell + atomic local-first outbox store)"
 edition = "2021"
 
