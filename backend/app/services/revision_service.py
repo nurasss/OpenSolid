@@ -369,6 +369,47 @@ def create_conflict(
     return rec
 
 
+def _compute_and_validate_snapshot_metrics(
+    snapshot: dict[str, Any],
+    trace_id: str | None = None,
+) -> tuple[dict[str, Any], str, bool]:
+    """Compute and validate real OCCT metrics and geometry_hash for part snapshots before persist."""
+    if not isinstance(snapshot, dict):
+        raise ProblemError(
+            422,
+            "INVALID_SNAPSHOT",
+            "Invalid snapshot payload",
+            "Snapshot must be a JSON object.",
+            "Submit a valid part or assembly snapshot.",
+            trace_id=trace_id,
+        )
+    raw_features = snapshot.get("features")
+    if isinstance(raw_features, list) and len(raw_features) > 0:
+        from app.cad.rebuild_engine import Feature, rebuild_part
+
+        feats = [Feature.from_dict(f) for f in raw_features]
+        rep = rebuild_part(feats)
+        if not rep.ok or rep.body is None or not rep.body.metrics_computed:
+            raise ProblemError(
+                422,
+                "GEOMETRY_INVALID",
+                "Geometry rebuild failed during conflict resolution",
+                "Cannot finalize copy or merge because the resulting geometry is invalid or incomplete.",
+                "Fix the conflicting feature parameters and retry.",
+                trace_id=trace_id,
+            )
+        metrics = rep.body.to_metrics_dict()
+        ghash = compute_geometry_hash(metrics, snapshot=snapshot)
+        return metrics, ghash, bool(rep.release_blocked)
+
+    # Assembly or empty draft snapshot: compute deterministic hash without failing on absent features
+    metrics = {}
+    ghash = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:32]
+    return metrics, ghash, False
+
+
 def resolve_conflict(
     db: Session,
     principal: Principal,
@@ -376,6 +417,9 @@ def resolve_conflict(
     action: str,
     merged_snapshot: dict[str, Any] | None = None,
     note: str = "",
+    *,
+    if_match_rev: int | None = None,
+    expected_snapshot_version: int | None = None,
 ) -> dict[str, Any]:
     """SYNC-13: Resolve 3-way conflict via save_copy or manual_merge. LWW is STRICTLY FORBIDDEN."""
     require_permission(principal, "edit")
@@ -389,6 +433,16 @@ def resolve_conflict(
             trace_id=principal.trace_id,
         )
 
+    if conflict.status != "open":
+        raise ProblemError(
+            409,
+            "CONFLICT_ALREADY_RESOLVED",
+            "Conflict already resolved",
+            f"Conflict '{conflict.conflict_id}' is already in status '{conflict.status}'.",
+            "Refresh conflict list and start a fresh comparison if further edits are needed.",
+            trace_id=principal.trace_id,
+        )
+
     src = db.execute(
         select(Artifact).where(Artifact.org_id == principal.org_id, Artifact.artifact_id == conflict.artifact_id)
     ).scalar_one_or_none()
@@ -396,6 +450,10 @@ def resolve_conflict(
         raise ProblemError(404, "ARTIFACT_NOT_FOUND", "Artifact not found", "Source artifact missing.", "Check ID.")
 
     if action == "save_copy":
+        # R2-03: Compute & validate geometry metrics and hash BEFORE closing conflict or committing
+        copy_metrics, copy_hash, copy_blocked = _compute_and_validate_snapshot_metrics(
+            conflict.local_snapshot, trace_id=principal.trace_id
+        )
         new_id = f"{src.artifact_id}_copy_{uuid.uuid4().hex[:6]}"
         copy_art = Artifact(
             artifact_id=new_id,
@@ -409,6 +467,7 @@ def resolve_conflict(
             status="draft",
             derived_from=f"{src.artifact_id}@{conflict.base_rev}",
             owner_app=src.owner_app,
+            snapshot_version=1,
         )
         db.add(copy_art)
         db.add(
@@ -418,8 +477,10 @@ def resolve_conflict(
                 rev=1,
                 status="draft",
                 snapshot=conflict.local_snapshot,
-                metrics={},
+                metrics=copy_metrics,
+                geometry_hash=copy_hash,
                 author_id=principal.user_id,
+                release_blocked=copy_blocked,
             )
         )
         conflict.status = "resolved_copy"
@@ -432,7 +493,7 @@ def resolve_conflict(
             target_type="artifact",
             target_id=new_id,
             new_rev=1,
-            meta={"conflictId": conflict.conflict_id, "derivedFrom": copy_art.derived_from},
+            meta={"conflictId": conflict.conflict_id, "derivedFrom": copy_art.derived_from, "geometryHash": copy_hash},
         )
         db.flush()
         return {
@@ -440,6 +501,8 @@ def resolve_conflict(
             "status": conflict.status,
             "newArtifactId": new_id,
             "derivedFrom": copy_art.derived_from,
+            "metrics": copy_metrics,
+            "geometryHash": copy_hash,
         }
 
     if action == "manual_merge":
@@ -452,20 +515,55 @@ def resolve_conflict(
                 "Submit the resolved mergedSnapshot JSON.",
                 trace_id=principal.trace_id,
             )
-        next_rev = src.current_rev + 1
-        src.current_rev = next_rev
-        src.status = "draft"
-        db.add(
-            Revision(
-                org_id=principal.org_id,
-                artifact_id=src.artifact_id,
-                rev=next_rev,
-                status="draft",
-                snapshot=merged_snapshot,
-                metrics={},
-                author_id=principal.user_id,
-                decision_reason=note or f"Manual merge of conflict {conflict.conflict_id}",
+        cur_snap_ver = int(getattr(src, "snapshot_version", 1) or 1)
+        # R2-02: Verify server revision AND precondition headers match conflict snapshot before merging
+        if src.current_rev != conflict.server_rev:
+            raise ProblemError(
+                412,
+                "CONFLICT_STALE",
+                "Server revision changed since conflict was recorded",
+                (
+                    f"Conflict '{conflict.conflict_id}' was opened against server rev {conflict.server_rev}, "
+                    f"but current server revision is {src.current_rev}."
+                ),
+                "Refresh and perform a fresh comparison against the latest server revision before merging.",
+                trace_id=principal.trace_id,
+                diagnostics={"conflictServerRev": conflict.server_rev, "currentRev": src.current_rev, "currentSnapshotVersion": cur_snap_ver},
             )
+        if if_match_rev is not None and if_match_rev != src.current_rev:
+            raise ProblemError(
+                412,
+                "PRECONDITION_FAILED",
+                "If-Match revision does not match current server revision",
+                f"Expected rev {if_match_rev}, but current server revision is {src.current_rev}.",
+                "Reload the latest revision and re-run manual merge.",
+                trace_id=principal.trace_id,
+                diagnostics={"expectedRev": if_match_rev, "currentRev": src.current_rev},
+            )
+        if expected_snapshot_version is not None and expected_snapshot_version != cur_snap_ver:
+            raise ProblemError(
+                412,
+                "PRECONDITION_FAILED",
+                "Snapshot version does not match current server snapshot",
+                f"Expected snapshotVersion {expected_snapshot_version}, but current is {cur_snap_ver}.",
+                "Reload the latest snapshot and re-run manual merge.",
+                trace_id=principal.trace_id,
+                diagnostics={"expectedSnapshotVersion": expected_snapshot_version, "currentSnapshotVersion": cur_snap_ver},
+            )
+
+        # R2-02: Compute & validate merged geometry BEFORE committing revision via single authoritative path
+        merge_metrics, merge_hash, merge_blocked = _compute_and_validate_snapshot_metrics(
+            merged_snapshot, trace_id=principal.trace_id
+        )
+        rev_res = commit_revision_transaction(
+            db,
+            principal,
+            src,
+            merged_snapshot,
+            metrics=merge_metrics,
+            release_blocked=merge_blocked,
+            geometry_hash=merge_hash,
+            idempotency_key=f"merge-{conflict.conflict_id}",
         )
         conflict.status = "resolved_merge"
         conflict.resolution_artifact_id = src.artifact_id
@@ -477,15 +575,18 @@ def resolve_conflict(
             target_type="artifact",
             target_id=src.artifact_id,
             prev_rev=conflict.server_rev,
-            new_rev=next_rev,
-            meta={"conflictId": conflict.conflict_id},
+            new_rev=rev_res["rev"],
+            meta={"conflictId": conflict.conflict_id, "geometryHash": merge_hash},
         )
         db.flush()
         return {
             "conflictId": conflict.conflict_id,
             "status": conflict.status,
             "artifactId": src.artifact_id,
-            "rev": next_rev,
+            "rev": rev_res["rev"],
+            "snapshotVersion": rev_res["snapshotVersion"],
+            "metrics": merge_metrics,
+            "geometryHash": merge_hash,
         }
 
     raise ProblemError(

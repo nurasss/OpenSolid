@@ -310,10 +310,23 @@ export const api = {
       }[]
     >('/v1/conflicts', auth),
 
-  resolveConflict: (auth: ApiAuth, conflictId: string, action: string, mergedSnapshot?: unknown, note?: string) =>
+  resolveConflict: (
+    auth: ApiAuth,
+    conflictId: string,
+    action: string,
+    mergedSnapshot?: unknown,
+    note?: string,
+    opts?: { expectedRev?: number },
+  ) =>
     reqJson<Record<string, unknown>>(`/v1/conflicts/${conflictId}/resolve`, auth, {
       method: 'POST',
-      body: JSON.stringify({ action, mergedSnapshot, note }),
+      headers: opts?.expectedRev != null ? { 'If-Match': `"${opts.expectedRev}"` } : undefined,
+      body: JSON.stringify({
+        action,
+        mergedSnapshot,
+        note,
+        ...(opts?.expectedRev != null ? { expectedRev: opts.expectedRev } : {}),
+      }),
     }),
 
   listAudit: (auth: ApiAuth) => reqJson<AuditItem[]>('/v1/audit?limit=100', auth),

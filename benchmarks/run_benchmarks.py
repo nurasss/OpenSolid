@@ -227,7 +227,7 @@ def main() -> None:
     ack_cmd_p95 = p95(cmd_preview_ack_ms)
 
     report = {
-        "version": "1.2.0-rc2",
+        "version": "1.2.0-rc3",
         "host": host_info,
         "methodology": (
             "PERF-02: 3 warmups + 30 measured runs for full uncached 50-feature rebuild, "

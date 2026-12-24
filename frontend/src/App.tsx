@@ -484,18 +484,55 @@ export function App() {
   const updateFeatureHeight = useCallback(
     async (featureId: string, heightMm: number) => {
       if (!part?.snapshot.features) return;
+      const baseRev = part.currentRev;
+      const baseSnapVer = part.snapshotVersion ?? 1;
+      const opKey = `online-${part.artifactId}-${baseRev}-${baseSnapVer}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const updated = part.snapshot.features.map((f) =>
         f.featureId === featureId ? { ...f, parameters: { ...f.parameters, distance: heightMm } } : f,
       );
-      await queueOrRun(`/v1/parts/${part.artifactId}/rebuild`, { features: updated }, async () => {
-        try {
-          await api.rebuildPart(auth, part.artifactId, updated);
-          await refreshProjectState(projectId, part.artifactId);
-          setLastMsg(`Rebuilt ${featureId} -> ${heightMm} mm`);
-        } catch (err) {
-          handleProblem(err);
-        }
-      });
+      await queueOrRun(
+        `/v1/parts/${part.artifactId}/rebuild`,
+        { features: updated },
+        async () => {
+          try {
+            await api.rebuildPart(auth, part.artifactId, updated, false, undefined, {
+              expectedRev: baseRev,
+              expectedSnapshotVersion: baseSnapVer,
+              idempotencyKey: opKey,
+            });
+            await refreshProjectState(projectId, part.artifactId);
+            setLastMsg(`Rebuilt ${featureId} -> ${heightMm} mm`);
+          } catch (err) {
+            const pErr = err as { status?: number };
+            if (pErr?.status === 412 || pErr?.status === 409) {
+              const conflictEntry: OutboxEntry = {
+                id: `obx-cfl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                schemaVersion: '1.2',
+                orgId: auth.orgId,
+                userId: auth.userId,
+                projectId,
+                artifactId: part.artifactId,
+                baseRev,
+                snapshotVersion: baseSnapVer,
+                operationKind: 'rebuild_part',
+                method: 'POST',
+                path: `/v1/parts/${part.artifactId}/rebuild`,
+                body: { features: updated },
+                idempotencyKey: opKey,
+                fingerprint: fnv1aHex(JSON.stringify({ artifactId: part.artifactId, baseRev, baseSnapVer, updated })),
+                createdAtUtc: new Date().toISOString(),
+                attempts: 1,
+                nextRetryAt: Date.now(),
+                status: 'needs_resolution',
+              };
+              setOutbox((prev) => [...prev, conflictEntry]);
+              await refreshProjectState(projectId, part.artifactId);
+            }
+            handleProblem(err);
+          }
+        },
+        { artifactId: part.artifactId, projectId, baseRev, snapshotVersion: baseSnapVer },
+      );
     },
     [part, auth, projectId, queueOrRun, refreshProjectState, handleProblem],
   );
@@ -549,7 +586,11 @@ export function App() {
       };
       const nextFeats = [...existing, newFeat];
       const nextSketches = { ...(targetPart.snapshot.sketches || {}), [sketchDoc.id]: sketchDoc };
-      await api.rebuildPart(auth, targetPart.artifactId, nextFeats, false, nextSketches);
+      await api.rebuildPart(auth, targetPart.artifactId, nextFeats, false, nextSketches, {
+        expectedRev: targetPart.currentRev,
+        expectedSnapshotVersion: targetPart.snapshotVersion ?? 1,
+        idempotencyKey: `sketch-${targetPart.artifactId}-${Date.now()}`,
+      });
       await refreshProjectState(projectId, targetPart.artifactId);
       setMode('solid');
       setLastMsg(`Applied ${kind} from sketch ${sketchDoc.id}`);
@@ -562,7 +603,11 @@ export function App() {
     if (!part) return;
     const nextFeats = [...(part.snapshot.features || []), feat];
     try {
-      await api.rebuildPart(auth, part.artifactId, nextFeats);
+      await api.rebuildPart(auth, part.artifactId, nextFeats, false, undefined, {
+        expectedRev: part.currentRev,
+        expectedSnapshotVersion: part.snapshotVersion ?? 1,
+        idempotencyKey: `add-${part.artifactId}-${Date.now()}`,
+      });
       await refreshProjectState(projectId, part.artifactId);
       setLastMsg(`Added feature ${feat.featureId}`);
     } catch (err) {
@@ -581,7 +626,11 @@ export function App() {
         : f.parentIds,
     }));
     try {
-      await api.rebuildPart(auth, part.artifactId, cleaned);
+      await api.rebuildPart(auth, part.artifactId, cleaned, false, undefined, {
+        expectedRev: part.currentRev,
+        expectedSnapshotVersion: part.snapshotVersion ?? 1,
+        idempotencyKey: `del-${part.artifactId}-${Date.now()}`,
+      });
       await refreshProjectState(projectId, part.artifactId);
       setLastMsg(`Deleted feature ${featureId}`);
     } catch (err) {
@@ -627,7 +676,11 @@ export function App() {
       state: 'VALID',
     });
     try {
-      await api.rebuildPart(auth, part.artifactId, feats);
+      await api.rebuildPart(auth, part.artifactId, feats, false, undefined, {
+        expectedRev: part.currentRev,
+        expectedSnapshotVersion: part.snapshotVersion ?? 1,
+        idempotencyKey: `split-${part.artifactId}-${Date.now()}`,
+      });
       await refreshProjectState(projectId, part.artifactId);
       setRebindOpen(true);
     } catch (err) {
@@ -1214,9 +1267,16 @@ export function App() {
               handleProblem(err);
             }
           }}
-          onResolveConflict={async (cid, action) => {
+          onResolveConflict={async (cid, action, mergedSnapshot, expectedRev) => {
             try {
-              await api.resolveConflict(auth, cid, action);
+              await api.resolveConflict(
+                auth,
+                cid,
+                action,
+                mergedSnapshot,
+                action === 'manual_merge' ? 'Manual merge confirmed from Inspector comparison' : undefined,
+                expectedRev != null ? { expectedRev } : undefined,
+              );
               await refreshProjectState(projectId, activePartId, activeAsmId);
             } catch (err) {
               handleProblem(err);

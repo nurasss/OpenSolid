@@ -17,7 +17,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.cad.assembly_solver import Mate, Occurrence, RigidTransform, solve_assembly
@@ -125,7 +125,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.2.0-rc2",
+    version="1.2.0-rc3",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -276,7 +276,7 @@ def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.2.0-rc2",
+        "version": "1.2.0-rc3",
         "localMode": is_local_mode(),
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
@@ -293,7 +293,7 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
         return JSONResponse(status_code=503, content={"status": "unavailable", "db": "down"})
     return JSONResponse(
         status_code=200,
-        content={"status": "ready", "db": "ok", "version": "1.2.0-rc2", "localMode": is_local_mode()},
+        content={"status": "ready", "db": "ok", "version": "1.2.0-rc3", "localMode": is_local_mode()},
     )
 
 
@@ -907,11 +907,56 @@ def api_rebuild_part(
         resp["geometryHash"] = compute_geometry_hash(metrics, snapshot=snap_preview)
 
     if not preview_only:
+        observed_rev = art.current_rev
+        observed_snap_ver = int(getattr(art, "snapshot_version", 1) or 1)
+        new_snap_ver = observed_snap_ver + 1
+        cas_res = db.execute(
+            update(Artifact)
+            .where(
+                Artifact.artifact_id == art.artifact_id,
+                Artifact.org_id == principal.org_id,
+                Artifact.current_rev == observed_rev,
+                Artifact.snapshot_version == observed_snap_ver,
+            )
+            .values(snapshot_version=new_snap_ver)
+        )
+        if cas_res.rowcount != 1:
+            db.rollback()
+            fresh_art = _get_artifact_or_404(db, principal, artifact_id)
+            fresh_rev = _get_latest_revision(db, fresh_art)
+            cfl = create_conflict(
+                db,
+                principal.org_id,
+                fresh_art.artifact_id,
+                base_rev=observed_rev,
+                server_rev=fresh_art.current_rev,
+                base_snapshot=rev_row.snapshot,
+                local_snapshot=snap_preview,
+                server_snapshot=fresh_rev.snapshot,
+            )
+            db.commit()
+            raise ProblemError(
+                412,
+                "PRECONDITION_FAILED",
+                "Concurrent modification detected during rebuild",
+                (
+                    f"Artifact changed concurrently from rev={observed_rev}/snap={observed_snap_ver} "
+                    f"to rev={fresh_art.current_rev}/snap={fresh_art.snapshot_version}. "
+                    f"Conflict '{cfl.conflict_id}' recorded."
+                ),
+                "Open Conflict Review to compare, save a copy, or manually merge.",
+                trace_id=principal.trace_id,
+                diagnostics={
+                    "conflictId": cfl.conflict_id,
+                    "serverRev": fresh_art.current_rev,
+                    "serverSnapshotVersion": int(getattr(fresh_art, "snapshot_version", 1) or 1),
+                },
+            )
         rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
-        art.snapshot_version = int(getattr(art, "snapshot_version", 1) or 1) + 1
-        resp["snapshotVersion"] = art.snapshot_version
-        resp["rev"] = art.current_rev
+        art.snapshot_version = new_snap_ver
+        resp["snapshotVersion"] = new_snap_ver
+        resp["rev"] = observed_rev
         if rep.body is not None:
             new_hash = resp["geometryHash"]
             if art.confirmed_contour_hash and new_hash != art.confirmed_contour_hash:
@@ -936,9 +981,9 @@ def api_rebuild_part(
             action="part.rebuild",
             target_type="artifact",
             target_id=art.artifact_id,
-            prev_rev=art.current_rev,
-            new_rev=art.current_rev,
-            meta={"ok": rep.ok, "releaseBlocked": rep.release_blocked, "snapshotVersion": art.snapshot_version},
+            prev_rev=observed_rev,
+            new_rev=observed_rev,
+            meta={"ok": rep.ok, "releaseBlocked": rep.release_blocked, "snapshotVersion": new_snap_ver},
         )
         db.commit()
     return resp
@@ -1608,6 +1653,8 @@ def api_list_conflicts(
 def api_resolve_conflict(
     conflict_id: str,
     payload: dict[str, Any],
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    x_snapshot_version: str | None = Header(default=None, alias="X-Snapshot-Version"),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -1619,7 +1666,35 @@ def api_resolve_conflict(
     ).scalar_one_or_none()
     if cfl is None:
         raise ProblemError(404, "CONFLICT_NOT_FOUND", "Conflict not found", f"'{conflict_id}' not found.", "Check ID.", trace_id=principal.trace_id)
-    res = resolve_conflict(db, principal, cfl, str(payload["action"]), payload.get("mergedSnapshot"), str(payload.get("note", "")))
+
+    if_match_rev: int | None = None
+    if if_match is not None:
+        try:
+            if_match_rev = parse_if_match_rev(if_match)
+        except ValueError as exc:
+            raise ProblemError(422, "INVALID_IF_MATCH", "Invalid If-Match header", str(exc), 'Provide an integer revision tag (e.g. "2").', trace_id=principal.trace_id) from exc
+    elif payload.get("expectedRev") is not None:
+        if_match_rev = int(payload["expectedRev"])
+
+    expected_snap_ver: int | None = None
+    if x_snapshot_version is not None:
+        try:
+            expected_snap_ver = int(x_snapshot_version.strip('"'))
+        except ValueError as exc:
+            raise ProblemError(422, "INVALID_SNAPSHOT_VERSION", "Invalid X-Snapshot-Version header", str(exc), "Provide an integer snapshot version.", trace_id=principal.trace_id) from exc
+    elif payload.get("expectedSnapshotVersion") is not None:
+        expected_snap_ver = int(payload["expectedSnapshotVersion"])
+
+    res = resolve_conflict(
+        db,
+        principal,
+        cfl,
+        str(payload["action"]),
+        payload.get("mergedSnapshot"),
+        str(payload.get("note", "")),
+        if_match_rev=if_match_rev,
+        expected_snapshot_version=expected_snap_ver,
+    )
     db.commit()
     return res
 

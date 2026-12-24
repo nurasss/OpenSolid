@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build real Ubuntu 24.04 x64 .deb package for OpenSolid Desktop v1.2.0 (Tauri v2)
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.2.0~rc2"
+VERSION="1.2.0~rc3"
 ARCH="amd64"
 PKG_NAME="opensolid-desktop_${VERSION}_${ARCH}"
 OUT_DIR="$ROOT_DIR/dist"

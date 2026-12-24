@@ -93,19 +93,85 @@ def _is_unmodified_v10_demo(conn: sa.Connection) -> tuple[bool, dict[str, Any] |
     if asm_rev["status"] != "draft" or asm_rev["decision_signature"] is not None:
         return False, None, "asm_rev1_protected"
 
+    expected_occs = {
+        "occ_1": {
+            "occurrenceId": "occ_1",
+            "partId": "part_plate_01",
+            "partRev": 1,
+            "article": "PLT-100x50",
+            "materialCode": "STEEL_S235",
+            "visible": True,
+            "grounded": True,
+            "transform": {"tx": 0, "ty": 0, "tz": 0, "rx": 0, "ry": 0, "rz": 0},
+        },
+        "occ_2": {
+            "occurrenceId": "occ_2",
+            "partId": "part_plate_01",
+            "partRev": 1,
+            "article": "PLT-100x50",
+            "materialCode": "STEEL_S235",
+            "visible": True,
+            "grounded": False,
+            "transform": {"tx": 120, "ty": 0, "tz": 0, "rx": 0, "ry": 0, "rz": 0},
+        },
+        "occ_3": {
+            "occurrenceId": "occ_3",
+            "partId": "part_plate_01",
+            "partRev": 1,
+            "article": "PLT-100x50",
+            "materialCode": "STEEL_S235",
+            "visible": True,
+            "grounded": False,
+            "transform": {"tx": 0, "ty": 70, "tz": 0, "rx": 0, "ry": 0, "rz": 0},
+        },
+        "occ_4": {
+            "occurrenceId": "occ_4",
+            "partId": "part_plate_01",
+            "partRev": 2,
+            "article": "PLT-100x50",
+            "materialCode": "STEEL_S235",
+            "visible": True,
+            "grounded": False,
+            "transform": {"tx": 120, "ty": 70, "tz": 0, "rx": 0, "ry": 0, "rz": 0},
+        },
+    }
+
     snap = asm_rev["snapshot"]
     if isinstance(snap, str):
         snap = json.loads(snap)
-    occs = (snap or {}).get("occurrences", [])
+    if not isinstance(snap, dict):
+        return False, None, "asm_snapshot_not_dict"
+    if set(snap.keys()) - {"occurrences", "mates"}:
+        return False, None, "asm_snapshot_extra_keys"
+    if snap.get("mates", []) != []:
+        return False, None, "asm_mates_modified"
+    occs = snap.get("occurrences", [])
     if len(occs) != 4:
         return False, None, "asm_occurrences_modified"
-    occ_map = {o.get("occurrenceId"): o for o in occs}
-    if set(occ_map.keys()) != {"occ_1", "occ_2", "occ_3", "occ_4"}:
+    occ_map = {o.get("occurrenceId"): o for o in occs if isinstance(o, dict)}
+    if set(occ_map.keys()) != set(expected_occs.keys()):
         return False, None, "asm_occurrence_ids_modified"
-    if any(occ_map[k].get("partId") != "part_plate_01" or occ_map[k].get("partRev") != 1 for k in ("occ_1", "occ_2", "occ_3")):
-        return False, None, "asm_base_refs_modified"
-    if occ_map["occ_4"].get("partId") != "part_plate_01" or occ_map["occ_4"].get("partRev") != 2:
-        return False, None, "occ4_not_legacy_broken_ref"
+
+    for oid, exp in expected_occs.items():
+        actual = occ_map[oid]
+        for field in ("partId", "partRev", "article", "materialCode", "visible", "grounded"):
+            if actual.get(field) != exp[field]:
+                return False, None, f"asm_{oid}_{field}_modified"
+        t_act = actual.get("transform")
+        t_exp = exp["transform"]
+        if not isinstance(t_act, dict) or set(t_act.keys()) != set(t_exp.keys()):
+            return False, None, f"asm_{oid}_transform_keys_modified"
+        for k, v in t_exp.items():
+            if abs(float(t_act.get(k, -999999)) - float(v)) > 1e-6:
+                return False, None, f"asm_{oid}_transform_{k}_modified"
+
+    # Also verify part_plate_01 snapshot still has the unmodified S01 geometry (10mm height, 2 cuts)
+    p1_snap = p1_revs[0]["snapshot"]
+    if isinstance(p1_snap, str):
+        p1_snap = json.loads(p1_snap)
+    p1_feats = (p1_snap or {}).get("features", [])
+    if len(p1_feats) != 3 or abs(float(p1_feats[0].get("parameters", {}).get("distance", 0.0)) - 10.0) > 1e-6:
+        return False, None, "plate1_features_modified"
 
     return True, dict(asm_rev, snapshot_dict=snap, org_id=plate1["org_id"], project_id=plate1["project_id"], author_id=asm_rev["author_id"]), "exact_v10_draft_demo"
 
