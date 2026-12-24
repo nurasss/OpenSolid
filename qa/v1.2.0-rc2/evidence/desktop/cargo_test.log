@@ -1,0 +1,19 @@
+=== COMMAND: cargo test --manifest-path src-tauri/Cargo.toml --lib ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:39:27Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src/local_store.rs (src-tauri/target/debug/build/opensolid-desktop/94e9fabe1bfdfc16/out/opensolid_local_store-94e9fabe1bfdfc16)
+
+running 4 tests
+test tests::failed_queue_dir_preserves_previous_doc ... ok
+test tests::atomic_write_preserves_and_replaces ... ok
+test tests::journal_recovery_rolls_forward_interrupted_commit ... ok
+test tests::commit_transaction_persists_snapshot_and_outbox ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+
+=== FINISHED_UTC: 2026-12-24T15:39:27Z ===
+=== EXIT_CODE: 0 ===

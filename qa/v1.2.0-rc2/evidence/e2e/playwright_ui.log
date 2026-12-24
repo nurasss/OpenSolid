@@ -1,0 +1,9 @@
+=== COMMAND: PYTHONPATH=backend /home/antigravity/OpenSolid/.venv/bin/python e2e/test_ui_acceptance.py ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:40:17Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+Playwright v1.1 strict offline E2E PASSED (0 failed/external requests, RU/KK/EN, SLD-S01/S03, X32 12mm HTTP 201, 9 KZ glyphs, 200% zoom overflow check, offline outbox persistence, L-polygon part editor).
+
+=== FINISHED_UTC: 2026-12-24T15:40:50Z ===
+=== EXIT_CODE: 0 ===

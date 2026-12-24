@@ -1,0 +1,13 @@
+=== COMMAND: PYTHONPATH=backend /home/antigravity/OpenSolid/.venv/bin/python -c "import playwright.sync_api as pw, runpy, sys; orig=pw.BrowserType.launch; pw.BrowserType.launch=lambda self, **kw: orig(self, **{**kw, 'executable_path': kw.get('executable_path') or '/opt/ms-playwright/chromium-1255/chrome-linux64/chrome'}); sys.argv=['/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/offline_conflict.py']; runpy.run_path('/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/offline_conflict.py', run_name='__main__')" ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:41:36Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+Before, plate 01 and plate 02 (mm3) [48000.0, 57600.0]
+Queued height 14 mm for plate 01
+Newer revision 2 saved at height 13 [62400.0, 57600.0]
+Sync 412
+After sync: rev 2 volume 62400.0 queue Очередь: 1
+
+=== FINISHED_UTC: 2026-12-24T15:41:48Z ===
+=== EXIT_CODE: 0 ===

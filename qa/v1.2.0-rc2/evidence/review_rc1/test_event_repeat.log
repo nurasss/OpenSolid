@@ -1,0 +1,28 @@
+=== COMMAND: PYTHONPATH=backend:backend/tests /home/antigravity/OpenSolid/.venv/bin/pytest /home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py -v ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:41:28Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /home/antigravity/OpenSolid/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /home/antigravity
+plugins: anyio-4.16.0
+collecting ... collected 5 items
+
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py::test_changed_event[X26] PASSED [ 20%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py::test_changed_event[X27] PASSED [ 40%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py::test_changed_event[X32] PASSED [ 60%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py::test_changed_event[X33] PASSED [ 80%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_event_repeat.py::test_changed_event[X34] PASSED [100%]
+
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========================= 5 passed, 1 warning in 6.05s =========================
+
+=== FINISHED_UTC: 2026-12-24T15:41:36Z ===
+=== EXIT_CODE: 0 ===

@@ -1,0 +1,32 @@
+=== COMMAND: ./node_modules/.bin/tsc --noEmit && npm test -- --run && npm run build ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:42:05Z ===
+=== OUTPUT ===
+npm notice run opensolid-studio@1.2.0-rc2 test
+npm notice run vitest run --run
+
+ RUN  v3.2.7 /home/antigravity/OpenSolid/frontend
+
+ ✓ src/i18n.test.ts (4 tests) 35ms
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  15:42:09
+   Duration  1.07s (transform 125ms, setup 0ms, collect 119ms, tests 35ms, environment 553ms, prepare 91ms)
+
+npm notice run opensolid-studio@1.2.0-rc2 build
+npm notice run vite build
+vite v6.4.6 building for production...
+transforming...
+✓ 2265 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.77 kB │ gzip:   0.46 kB
+dist/assets/index-CUubMNRx.css    8.57 kB │ gzip:   2.29 kB
+dist/assets/react-BpaniaUk.js    12.35 kB │ gzip:   4.34 kB
+dist/assets/index-QWkPsXn6.js   316.13 kB │ gzip:  96.73 kB
+dist/assets/three-Cc0TjfUk.js   472.72 kB │ gzip: 118.55 kB
+✓ built in 4.76s
+
+=== FINISHED_UTC: 2026-12-24T15:42:16Z ===
+=== EXIT_CODE: 0 ===

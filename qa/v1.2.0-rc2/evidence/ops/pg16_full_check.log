@@ -1,0 +1,87 @@
+=== PG16 LIVE VERIFICATION (RC2) ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:39:41Z ===
+postgres (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+The files belonging to this database system will be owned by user "antigravity".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "C".
+The default text search configuration will be set to "english".
+
+Data page checksums are disabled.
+
+creating directory /tmp/opensolid-pg16-6FHHwT/data ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default max_connections ... 100
+selecting default shared_buffers ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+Success. You can now start the database server using:
+
+    /usr/lib/postgresql/16/bin/pg_ctl -D /tmp/opensolid-pg16-6FHHwT/data -l logfile start
+
+waiting for server to start.... done
+server started
+CREATE DATABASE
+CREATE DATABASE
+--- ALEMBIC UPGRADE HEAD (0001 -> 0002 -> 0003) ---
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial_schema, Initial tenant-scoped OpenSolid schema (SQLite & PostgreSQL).
+INFO  [alembic.runtime.migration] Running upgrade 0001_initial_schema -> 0002_v1_1_contour_data, Add confirmed_contour_data JSON column to artifacts for exact X32 verification (v1.1).
+INFO  [alembic.runtime.migration] Running upgrade 0002_v1_1_contour_data -> 0003_v1_2_schema_upgrade, v1.2.0 schema upgrade: snapshot_version, job leases, and safe factory-demo link repair.
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+0003_v1_2_schema_upgrade (head)
+--- /readyz + JOB-02 TWO-WORKER LEASE RACE ON PG16 ---
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+READYZ: 200 {'status': 'ready', 'db': 'ok', 'version': '1.2.0-rc2', 'localMode': True}
+TWO_WORKER_RESULTS: [True, False]
+FINAL_JOB_STATUS: completed ATTEMPTS: 1
+--- PG_DUMP -> PG_RESTORE -> VERIFY ---
+-rw-r--r-- 1 antigravity antigravity 45K Dec 24 15:39 /tmp/opensolid-pg16-6FHHwT/opensolid_rc2.dump
+--- SOURCE TABLE COUNTS ---
+alembic_version|1
+artifacts|3
+audit_logs|0
+comments|0
+conflicts|0
+diagnostic_quarantine|0
+external_id_mappings|0
+idempotency_records|0
+jobs|1
+memberships|1
+operations|1
+organizations|1
+outbox_events|0
+projects|1
+revisions|4
+transfers|0
+users|1
+--- RESTORED TABLE COUNTS ---
+alembic_version|1
+artifacts|3
+audit_logs|0
+comments|0
+conflicts|0
+diagnostic_quarantine|0
+external_id_mappings|0
+idempotency_records|0
+jobs|1
+memberships|1
+operations|1
+organizations|1
+outbox_events|0
+projects|1
+revisions|4
+transfers|0
+users|1
+PG_RESTORE_PARITY: OK
+=== FINISHED_UTC: 2026-12-24T15:39:54Z ===
+=== EXIT_CODE: 0 ===

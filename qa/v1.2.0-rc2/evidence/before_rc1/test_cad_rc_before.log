@@ -1,0 +1,29 @@
+undo cut: cached vs cold 0.0 48999.99999999999 0 10
+Fbranch body vs independent branch 0.0 499200.0
+FRecomputed after changing f_01: ['f_01', 'f_02']
+F
+=================================== FAILURES ===================================
+______________________________ test_undo_last_cut ______________________________
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py:15: in test_undo_last_cut
+    assert after.ok and after.body.volume_mm3==pytest.approx(49000)
+E   AssertionError: assert (True and 0.0 == 49000 ± 0.049
+E    +  where True = RebuildReport(ok=True, recomputed_feature_ids=[], cached_feature_ids=['f_base', 'f_cut_1'], broken_feature_ids=[], rel...False, diagnostics=[], feature_states={'f_base': 'VALID', 'f_cut_1': 'VALID'}, topological_order=['f_base', 'f_cut_1']).ok
+E     
+E     comparison failed
+E     Obtained: 0.0
+E     Expected: 49000 ± 0.049)
+__________________________ test_branch_from_first_cut __________________________
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py:24: in test_branch_from_first_cut
+    assert actual.ok and actual.body.volume_mm3==pytest.approx(oracle.body.volume_mm3)
+E   AssertionError: assert (False)
+E    +  where False = RebuildReport(ok=False, recomputed_feature_ids=['f_00', 'f_01', 'f_02', 'f_03', 'f_04'], cached_feature_ids=[], broken...VALID', 'f_02': 'VALID', 'f_03': 'VALID', 'f_04': 'ERROR'}, topological_order=['f_00', 'f_01', 'f_02', 'f_03', 'f_04']).ok
+___________________ test_branch_recomputes_only_descendants ____________________
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py:34: in test_branch_recomputes_only_descendants
+    assert 'f_02' not in r.recomputed_feature_ids
+E   AssertionError: assert 'f_02' not in ['f_01', 'f_02']
+E    +  where ['f_01', 'f_02'] = RebuildReport(ok=True, recomputed_feature_ids=['f_01', 'f_02'], cached_feature_ids=['f_00'], broken_feature_ids=[], re...ics=[], feature_states={'f_00': 'VALID', 'f_01': 'VALID', 'f_02': 'VALID'}, topological_order=['f_00', 'f_01', 'f_02']).recomputed_feature_ids
+=========================== short test summary info ============================
+FAILED ../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_undo_last_cut
+FAILED ../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_branch_from_first_cut
+FAILED ../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_branch_recomputes_only_descendants
+3 failed in 2.74s

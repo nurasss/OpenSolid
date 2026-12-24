@@ -1,0 +1,170 @@
+=== COMMAND: PYTHONPATH=backend /home/antigravity/OpenSolid/.venv/bin/pytest backend/tests -v ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:37:18Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /home/antigravity/OpenSolid/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /home/antigravity/OpenSolid/backend
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 81 items
+
+backend/tests/test_core_pkg_ops_qa12.py::test_core01_pkg01_disaster_drill_and_corruption_rejected PASSED [  1%]
+backend/tests/test_core_pkg_ops_qa12.py::test_pkg01_blocks_path_traversal_entry PASSED [  2%]
+backend/tests/test_core_pkg_ops_qa12.py::test_ops11_enospc_preserves_previous_intact_file PASSED [  3%]
+backend/tests/test_core_pkg_ops_qa12.py::test_qa12_five_variant_corpus_step_stl_dxf PASSED [  4%]
+backend/tests/test_e05_end_to_end.py::test_e05_full_change_and_recovery_lifecycle PASSED [  6%]
+backend/tests/test_migrations.py::test_alembic_upgrade_downgrade_upgrade PASSED [  7%]
+backend/tests/test_rev_sync_conflict.py::test_rev01_lifecycle_reject_unpublish_preserves_signature PASSED [  8%]
+backend/tests/test_rev_sync_conflict.py::test_sync12_auth_first_replay_mismatch_and_unverified PASSED [  9%]
+backend/tests/test_rev_sync_conflict.py::test_sync13_conflict_forbids_lww_and_supports_copy_and_merge PASSED [ 11%]
+backend/tests/test_rev_sync_conflict.py::test_rev03_impact_preview_and_pin_requires_reason PASSED [ 12%]
+backend/tests/test_rev_sync_conflict.py::test_async_202_operation_and_worker PASSED [ 13%]
+backend/tests/test_routes_x26_to_x34.py::test_route_six_mandatory_scenarios[X26-OpenMath-OpenSolid-ParameterSet-payload0] PASSED [ 14%]
+backend/tests/test_routes_x26_to_x34.py::test_route_six_mandatory_scenarios[X27-OpenSolid-OpenMath-BodyMetrics-payload1] PASSED [ 16%]
+backend/tests/test_routes_x26_to_x34.py::test_route_six_mandatory_scenarios[X32-OpenSolid-OpenLaser-FaceLoops-payload2] PASSED [ 17%]
+backend/tests/test_routes_x26_to_x34.py::test_route_six_mandatory_scenarios[X33-OpenSolid-OpenCad-PartViews-payload3] PASSED [ 18%]
+backend/tests/test_routes_x26_to_x34.py::test_route_six_mandatory_scenarios[X34-OpenSolid-OpenERP-AssemblyBOM-payload4] PASSED [ 19%]
+backend/tests/test_routes_x26_to_x34.py::test_x26_reject_does_not_mutate_part PASSED [ 20%]
+backend/tests/test_routes_x26_to_x34.py::test_x27_auto_feedback_loop_forbidden PASSED [ 22%]
+backend/tests/test_routes_x26_to_x34.py::test_x33_lost_face_marks_stale_dimension PASSED [ 23%]
+backend/tests/test_security_audit_rbac.py::test_sec03_all_seven_roles_and_explicit_capabilities PASSED [ 24%]
+backend/tests/test_security_audit_rbac.py::test_sec03_cross_org_tenant_isolation PASSED [ 25%]
+backend/tests/test_security_audit_rbac.py::test_sec04_audit_scrubs_secrets_and_logs_export PASSED [ 27%]
+backend/tests/test_sld_f01_sketch.py::test_fully_constrained_square_zero_dof PASSED [ 28%]
+backend/tests/test_sld_f01_sketch.py::test_under_constrained_square_has_positive_dof PASSED [ 29%]
+backend/tests/test_sld_f01_sketch.py::test_contradicting_dimension_detected_as_minimal_conflict PASSED [ 30%]
+backend/tests/test_sld_f01_sketch.py::test_circle_radius_and_profile_extraction PASSED [ 32%]
+backend/tests/test_sld_f01_sketch.py::test_unit_aware_constraint_cm_to_mm PASSED [ 33%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_f02_bar_and_single_cut_exact_volumes PASSED [ 34%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_s01_and_s03_volumes_and_three_loops PASSED [ 35%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_f02_revolve_and_fillet PASSED [ 37%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_f03_incremental_cache_recomputes_only_dependents PASSED [ 38%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_n01_face_split_no_centroid_fallback_and_rebind PASSED [ 39%]
+backend/tests/test_sld_f02_f03_solid_rebuild.py::test_sld_f03_deleted_support_blocks_release PASSED [ 40%]
+backend/tests/test_sld_f04_f05_f06_assembly.py::test_sld_f04_coaxial_preserved_after_shaft_length_change PASSED [ 41%]
+backend/tests/test_sld_f04_f05_f06_assembly.py::test_sld_f04_mutually_exclusive_mates_detected PASSED [ 43%]
+backend/tests/test_sld_f04_f05_f06_assembly.py::test_sld_f05_touching_vs_1mm_penetration PASSED [ 44%]
+backend/tests/test_sld_f04_f05_f06_assembly.py::test_sld_f06_and_s02_bom_grouping_and_visibility_invariance PASSED [ 45%]
+backend/tests/test_sld_f04_f05_f06_assembly.py::test_section_engine_100_occurrences_fast PASSED [ 46%]
+backend/tests/test_sld_f07_f08_exchange.py::test_sld_f07_step_roundtrip_under_001_pct PASSED [ 48%]
+backend/tests/test_sld_f07_f08_exchange.py::test_sld_f07_open_shell_is_flagged PASSED [ 49%]
+backend/tests/test_sld_f07_f08_exchange.py::test_sld_f08_dxf_one_outer_two_inner_and_stl PASSED [ 50%]
+backend/tests/test_sld_f07_f08_exchange.py::test_sld_f08_non_planar_face_rejected PASSED [ 51%]
+backend/tests/test_v1_1_regressions.py::test_v1_1_server_mode_rejects_forged_headers_and_requires_membership PASSED [ 53%]
+backend/tests/test_v1_1_regressions.py::test_v1_1_arbitrary_project_part_and_assembly_crud PASSED [ 54%]
+backend/tests/test_v1_1_regressions.py::test_v1_1_immutable_rev_blocks_rebuild_and_rebind PASSED [ 55%]
+backend/tests/test_v1_1_regressions.py::test_v1_1_missing_part_rev_in_section_returns_404 PASSED [ 56%]
+backend/tests/test_v1_2_regressions.py::test_auth_server_mode_requires_secret_and_forbids_id_only_session PASSED [ 58%]
+backend/tests/test_v1_2_regressions.py::test_auth_logout_revokes_token_and_disabled_user_blocked PASSED [ 59%]
+backend/tests/test_v1_2_regressions.py::test_readyz_endpoint PASSED      [ 60%]
+backend/tests/test_v1_2_regressions.py::test_job03_async_revision_fails_safely_when_base_changed_or_revoked PASSED [ 61%]
+backend/tests/test_v1_2_regressions.py::test_perf01_50_feature_batched_exact_geometry PASSED [ 62%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c01_valid_and_reject[X26] PASSED [ 64%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c01_valid_and_reject[X27] PASSED [ 65%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c01_valid_and_reject[X32] PASSED [ 66%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c01_valid_and_reject[X33] PASSED [ 67%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c01_valid_and_reject[X34] PASSED [ 69%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c02_replay_and_conflict[X26] PASSED [ 70%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c02_replay_and_conflict[X27] PASSED [ 71%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c02_replay_and_conflict[X32] PASSED [ 72%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c02_replay_and_conflict[X33] PASSED [ 74%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c02_replay_and_conflict[X34] PASSED [ 75%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c03_invalid_and_unknown_schema[X26] PASSED [ 76%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c03_invalid_and_unknown_schema[X27] PASSED [ 77%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c03_invalid_and_unknown_schema[X32] PASSED [ 79%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c03_invalid_and_unknown_schema[X33] PASSED [ 80%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c03_invalid_and_unknown_schema[X34] PASSED [ 81%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c04_permission_denied[X26] PASSED [ 82%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c04_permission_denied[X27] PASSED [ 83%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c04_permission_denied[X32] PASSED [ 85%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c04_permission_denied[X33] PASSED [ 86%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c04_permission_denied[X34] PASSED [ 87%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c05_stale_revision_flagged[X26] PASSED [ 88%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c05_stale_revision_flagged[X27] PASSED [ 90%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c05_stale_revision_flagged[X32] PASSED [ 91%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c05_stale_revision_flagged[X33] PASSED [ 92%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c05_stale_revision_flagged[X34] PASSED [ 93%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c06_source_unavailable[X26] PASSED [ 95%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c06_source_unavailable[X27] PASSED [ 96%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c06_source_unavailable[X32] PASSED [ 97%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c06_source_unavailable[X33] PASSED [ 98%]
+backend/tests/test_x_routes_matrix_30.py::test_x_route_c06_source_unavailable[X34] PASSED [100%]
+
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 81 passed, 1 warning in 43.72s ========================
+[32;1m
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+[0m
+[32;1m******        Transferring Shape, ShapeType = 2                      ******
+[0m
+[32;1m** WorkSession : Sending all data
+[0m
+[32;1m Step File Name : /tmp/pytest-of-antigravity/pytest-27/test_qa12_five_variant_corpus_0/min.step(350 ents)  Write  Done
+[0m
+[32;1m
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+[0m
+[32;1m******        Transferring Shape, ShapeType = 0                      ******
+[0m
+[32;1m** WorkSession : Sending all data
+[0m
+[32;1m Step File Name : /tmp/pytest-of-antigravity/pytest-27/test_qa12_five_variant_corpus_0/large.step(650 ents)  Write  Done
+[0m
+[32;1m
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+[0m
+[32;1m******        Transferring Shape, ShapeType = 0                      ******
+[0m
+[32;1m** WorkSession : Sending all data
+[0m
+[32;1m Step File Name : /tmp/tmp9k1khhgc/part.step(950 ents)  Write  Done
+[0m
+[32;1m
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+[0m
+[32;1m******        Transferring Shape, ShapeType = 2                      ******
+[0m
+[32;1m** WorkSession : Sending all data
+[0m
+[32;1m Step File Name : /tmp/pytest-of-antigravity/pytest-27/test_sld_f07_step_roundtrip_un0/box.step(350 ents)  Write  Done
+[0m
+[32;1m
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+[0m
+[32;1m******        Transferring Shape, ShapeType = 4                      ******
+[0m
+[32;1m** WorkSession : Sending all data
+[0m
+[32;1m Step File Name : /tmp/pytest-of-antigravity/pytest-27/test_sld_f07_open_shell_is_fla0/open_shell.step(94 ents)  Write  Done
+[0m
+
+=== FINISHED_UTC: 2026-12-24T15:38:07Z ===
+=== EXIT_CODE: 0 ===

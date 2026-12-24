@@ -1,0 +1,20 @@
+=== COMMAND: PYTHONPATH=backend:. /home/antigravity/OpenSolid/.venv/bin/pytest /home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py -v ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:41:25Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /home/antigravity/OpenSolid/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /home/antigravity
+plugins: anyio-4.16.0
+collecting ... collected 3 items
+
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_undo_last_cut PASSED [ 33%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_branch_from_first_cut PASSED [ 66%]
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/test_cad_rc.py::test_branch_recomputes_only_descendants PASSED [100%]
+
+============================== 3 passed in 2.56s ===============================
+
+=== FINISHED_UTC: 2026-12-24T15:41:28Z ===
+=== EXIT_CODE: 0 ===

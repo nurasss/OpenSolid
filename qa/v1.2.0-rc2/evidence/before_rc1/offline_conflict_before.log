@@ -1,0 +1,10 @@
+Before, plate 01 and plate 02 (mm3) [48000.0, 57600.0]
+Queued height 14 mm for plate 01
+Newer revision 2 saved at height 13 [62400.0, 57600.0]
+Sync 200
+After sync: rev 2 volume 67200.0 queue Очередь: 0
+Traceback (most recent call last):
+  File "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/offline_conflict.py", line 55, in <module>
+    assert doc["metrics"]["volumeMm3"]==62400, "Older queued edit replaced newer draft without conflict resolution"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Older queued edit replaced newer draft without conflict resolution

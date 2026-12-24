@@ -1,0 +1,18 @@
+=== COMMAND: src-tauri/target/release/opensolid-desktop --self-check ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:39:27Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+{
+  "arch": "x86_64",
+  "backendDetected": true,
+  "journalRecoveryReady": true,
+  "localStoreReady": true,
+  "name": "OpenSolid",
+  "os": "linux",
+  "shell": "tauri-v2",
+  "version": "1.2.0-rc2"
+}
+
+=== FINISHED_UTC: 2026-12-24T15:39:27Z ===
+=== EXIT_CODE: 0 ===

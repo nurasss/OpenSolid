@@ -1,0 +1,11 @@
+=== COMMAND: bash ops/backup.sh && LATEST=$(ls -t ops/backups/opensolid-*.tar.gz | head -n1) && bash ops/restore_verify.sh "$LATEST" ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:40:50Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+Backup created: /home/antigravity/OpenSolid/ops/backups/opensolid-backup-20261224T154050Z.tar.gz
+SQLite restore verification OK: integrity=ok, projects=1, artifacts=3, revisions=4
+OPS-12 restore drill PASSED for ops/backups/opensolid-backup-20261224T154050Z.tar.gz
+
+=== FINISHED_UTC: 2026-12-24T15:40:51Z ===
+=== EXIT_CODE: 0 ===

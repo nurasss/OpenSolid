@@ -1,0 +1,9 @@
+=== COMMAND: PYTHONPATH=backend /home/antigravity/OpenSolid/.venv/bin/python scripts/generate_sbom.py && cp qa/reports/sbom.spdx.json '/home/antigravity/OpenSolid/qa/v1.2.0-rc2/evidence/sbom/sbom.spdx.json' ===
+=== GIT_SHA: 5cb0c62a9d6b89f35ecc40b76696e387c2b83003 ===
+=== STARTED_UTC: 2026-12-24T15:40:51Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+SPDX SBOM written: /home/antigravity/OpenSolid/qa/reports/sbom.spdx.json (75 packages)
+
+=== FINISHED_UTC: 2026-12-24T15:40:51Z ===
+=== EXIT_CODE: 0 ===
