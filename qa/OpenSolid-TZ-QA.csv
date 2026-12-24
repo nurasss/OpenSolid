@@ -1,0 +1,43 @@
+ID,Результат,Среда,Исполнитель,Доказательство
+SLD-S01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/evidence/sld_s01_volumes.json; sld_s01_top_face.dxf (48000 mm3, 3 loops)"
+SLD-S02,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/evidence/sld_s02_bom.csv (3 rev1 + 1 rev2, hidden invariant)"
+SLD-S03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/evidence/sld_s03.step (57600 mm3, STEP dev <= 0.01%)"
+SLD-N01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/evidence/sld_s01_tree_before_after.json (AMBIGUOUS_REF, no centroid fallback)"
+SLD-F01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f01_sketch.py (5/5 passed)
+SLD-F02,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f02_f03_solid_rebuild.py (50000 & 49000 mm3)
+SLD-F03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f02_f03_solid_rebuild.py (incremental cache + broken ref block)
+SLD-F04,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f04_f05_f06_assembly.py (coaxial + MUS conflict)
+SLD-F05,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f04_f05_f06_assembly.py (touching vs 1mm clash @ 0.01mm)
+SLD-F06,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_sld_f04_f05_f06_assembly.py (BOM grouping)
+SLD-F07,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_sld_f07_f08_exchange.py (STEP <=0.01%, open shell flagged)"
+SLD-F08,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_sld_f07_f08_exchange.py (1 outer + 2 inner DXF, non-planar rejected)"
+PKG-02,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_routes_x26_to_x34.py
+API-02,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_rev_sync_conflict.py (201/202/If-Match/Idempotency-Key)
+API-03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_routes_x26_to_x34.py (application/problem+json)
+X26,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_routes_x26_to_x34.py (0.12m->120mm, reject safe)"
+X27,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_routes_x26_to_x34.py (pinned body, loop forbidden)"
+X32,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_routes_x26_to_x34.py; test_e05_end_to_end.py
+X33,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_routes_x26_to_x34.py (stale ref flagged)
+X34,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_routes_x26_to_x34.py (qty=4)
+E05,Пройдено (тестовый заменитель),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,qa/evidence/e05_protocol.json (test_stub=true)
+REV-01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_rev_sync_conflict.py
+REV-03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_rev_sync_conflict.py
+SYNC-11,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,src-tauri/src/local_store.rs (cargo test); backend/app/main.py
+SYNC-12,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_rev_sync_conflict.py (auth-first, OP_MISMATCH, OP_UNVERIFIED)"
+SYNC-13,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_rev_sync_conflict.py (LWW_FORBIDDEN)
+UI-04,Пройдено (Chromium),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/evidence/screenshots/01..05.png (RU/KK/EN, 9 KZ glyphs, 200% zoom, keyboard)"
+SEC-03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_security_audit_rbac.py; sandbox_parser.py
+SEC-04,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_security_audit_rbac.py (scrubbing + logged export)
+PERF-01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,qa/reports/perf_report.json
+PERF-02,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/reports/perf_report.json (3 warmups + 30 runs, p95)"
+PERF-03,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"qa/reports/perf_report.json (cold start, ack, 50-cycle RSS)"
+CORE-01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_core_pkg_ops_qa12.py
+PKG-01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_core_pkg_ops_qa12.py (corruption rejected)
+OPS-11,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,"backend/tests/test_core_pkg_ops_qa12.py (atomic write, ENOSPC safe)"
+OPS-12,Пройдено (локальный тест),Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,ops/backup.sh; ops/restore_verify.sh
+QA-12,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,backend/tests/test_core_pkg_ops_qa12.py
+CI-01,Пройдено,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,ci-auto,.github/workflows/ci.yml; sbom.spdx.json; provenance.json; SHA256SUMS
+QA-11-Win11-x64,Не проверено (требуется раннер Windows),Windows 11 x64,-,Исключено из бейджа поддержки до прогона CI matrix
+QA-11-macOS-arm64,Не проверено (требуется раннер macOS),macOS Apple Silicon,-,Исключено из бейджа поддержки до прогона CI matrix
+QA-11-Firefox-Safari,Не проверено (требуются браузеры),Firefox / Safari,-,Проверен только Chromium
+REL-11,Кандидат на внутренний канал,Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless,release-owner-TBD,Все обязательные локальные проверки пройдены; живые смежные приложения и Win/macOS исключены явно

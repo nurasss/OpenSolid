@@ -1,0 +1,75 @@
+/* OpenSolid Swiss Industrial Drafting Design System (WCAG 2.2 AA contrast >= 4.5:1) */
+:root {
+  --bg-app: #f3f5f8;
+  --bg-panel: #ffffff;
+  --bg-panel-alt: #f8f9fb;
+  --bg-viewport: #eef1f6;
+  --bg-hover: #e9eef6;
+  --bg-active: #dbe7fb;
+
+  --border: #d0d7e2;
+  --border-strong: #9aa7ba;
+
+  --ink-primary: #141c28;
+  --ink-secondary: #414e62;
+  --ink-muted: #586579;
+
+  --accent: #1456b8;
+  --accent-hover: #0f4494;
+  --accent-ink: #ffffff;
+
+  --ok: #0b6b5f;
+  --ok-bg: #e3f5f2;
+  --warn: #92400e;
+  --warn-bg: #fef3c7;
+  --err: #a4161a;
+  --err-bg: #fde8e8;
+
+  --font-sans: 'Inter', 'Noto Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --shadow-sm: 0 1px 2px rgba(20, 28, 40, 0.06);
+  --shadow-md: 0 6px 20px rgba(20, 28, 40, 0.14);
+
+  --topbar-h: 52px;
+  --statusbar-h: 34px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-primary);
+  background: var(--bg-app);
+}
+
+/* WCAG 2.2 AA High-contrast visible keyboard focus */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}

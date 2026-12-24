@@ -1,0 +1,19 @@
+{
+  "scenario": "E05",
+  "participants": {
+    "OpenSolid": "1.0.0",
+    "OpenMath": "stub-1.0",
+    "OpenCad": "stub-1.0",
+    "OpenLaser": "stub-1.0"
+  },
+  "test_stub": true,
+  "steps": [
+    "X26 proposed 12 cm -> 120 mm",
+    "Part rebuilt (58 000 mm^3)",
+    "X32 release blocked before contour confirmation (409 CONTOUR_UNCONFIRMED)",
+    "Top face split -> dependent chamfer AMBIGUOUS_REF, releaseBlocked=true",
+    "Explicit user rebind -> rebuilt cleanly",
+    "Contour confirmed -> X32 FaceLoops accepted"
+  ],
+  "discrepancies": "None on OpenSolid side; sibling app integration tests marked separate pending live sibling apps."
+}

@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: opensolid
+      POSTGRES_USER: opensolid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opensolid_change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opensolid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:-opensolid_change_me}@postgres:5432/opensolid
+      OPENSOLID_DATA_DIR: /data
+      OPENSOLID_LOCAL_MODE: "false"
+      OPENSOLID_SESSION_SECRET: ${OPENSOLID_SESSION_SECRET:-change-this-in-production}
+    volumes:
+      - opensolid_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:-opensolid_change_me}@postgres:5432/opensolid
+      OPENSOLID_DATA_DIR: /data
+    volumes:
+      - opensolid_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  opensolid_data:

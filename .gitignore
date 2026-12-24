@@ -1,0 +1,40 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/coverage/
+
+# Rust / Tauri
+src-tauri/target/
+
+# Local runtime / databases / caches
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+.cache/
+tmp/
+data/
+workspace_data/
+qa/evidence/tmp/
+qa/evidence/tmp_e2e/
+ops/backups/
+
+# Secrets / keys
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db

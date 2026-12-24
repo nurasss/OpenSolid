@@ -1,0 +1,64 @@
+name: OpenSolid CI-01
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-backend-and-frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python deps
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --only-binary=:all: cadquery-ocp ezdxf scipy numpy fastapi "uvicorn[standard]" sqlalchemy alembic "psycopg[binary]" pytest httpx pydantic cryptography ruff mypy psutil python-multipart
+
+      - name: Lint, typecheck & pytest (including migrations, X26-X34, E05, QA-12)
+        run: |
+          .venv/bin/ruff check backend/app
+          PYTHONPATH=backend .venv/bin/mypy --config-file backend/pyproject.toml backend/app
+          PYTHONPATH=backend .venv/bin/pytest backend/tests/ -v
+
+      - name: Frontend typecheck, unit tests & build
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npx tsc --noEmit
+          npm run test
+          npm run build
+
+      - name: Rust local_store atomic transaction tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Backup / restore drill & SBOM / checksums
+        run: |
+          bash ops/backup.sh
+          bash ops/restore_verify.sh
+          .venv/bin/python scripts/generate_sbom.py
+          .venv/bin/python scripts/sign_release.py
+
+  desktop-packaging-matrix:
+    needs: verify-backend-and-frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check desktop wrapper compilation
+        working-directory: src-tauri
+        run: cargo check --all-targets

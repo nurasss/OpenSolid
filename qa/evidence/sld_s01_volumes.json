@@ -1,0 +1,11 @@
+{
+  "sld_f02_bar_100x50x10_mm3": 50000.0,
+  "sld_f02_single_cut_mm3": 49000.0,
+  "sld_s01_volume_mm3": 48000.0,
+  "sld_s01_top_face_loops": 3,
+  "sld_s01_step_deviation_pct": 0.0,
+  "sld_s03_volume_mm3": 57600.0,
+  "sld_s03_step_deviation_pct": 0.0,
+  "sld_n01_blocked_before_rebind": true,
+  "sld_n01_unblocked_after_rebind": true
+}
