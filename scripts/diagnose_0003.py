@@ -307,6 +307,8 @@ def _analyse(
             REASON_RC1: "1.2.0-rc1",
             REASON_DRAFT_CHECKED: "1.2.0-rc2 или новее",
         }.get(reason, "не установлена")
+        # "full_snapshot" = the whole demo was compared before the repair; older builds wrote no such mark
+        report["migrationCheck"] = (meta.get("check") if isinstance(meta, dict) else None) or "не указана"
 
     if repairs and not any(r["rev"] == 1 for r in revs):
         report["warnings"].append(
