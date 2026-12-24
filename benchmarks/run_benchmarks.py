@@ -145,10 +145,13 @@ def main() -> None:
 
     cold_start_ms = measure_cold_start_ms()
 
-    # 1a. Full uncached 50-feature rebuild (5 measured runs, no cache reuse, honestly reported)
+    # 1a. Full uncached 50-feature rebuild (3 warmups + 30 measured runs, fresh empty cache each run)
     feats50 = build_50_feature_part()
+    for _ in range(3):
+        rep_w = rebuild_part(feats50, cache=PartRebuildCache())
+        assert rep_w.ok
     uncached_samples_ms: list[float] = []
-    for _ in range(5):
+    for _ in range(30):
         t0 = time.perf_counter()
         rep_u = rebuild_part(feats50, cache=PartRebuildCache())
         uncached_samples_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -224,7 +227,7 @@ def main() -> None:
     ack_cmd_p95 = p95(cmd_preview_ack_ms)
 
     report = {
-        "version": "1.1.0",
+        "version": "1.2.0",
         "host": host_info,
         "methodology": (
             "PERF-02: 3 warmups + 30 measured runs for incremental 50-feature rebuild, "

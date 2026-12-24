@@ -49,10 +49,29 @@ ROLE_PERMISSIONS: Final[dict[str, frozenset[str]]] = {
 
 _DEFAULT_DEV_SECRET = "opensolid-local-dev-key-change-in-prod"
 DEFAULT_TOKEN_TTL_SECONDS = 8 * 3600
+_REVOKED_TOKENS: set[str] = set()
 
 
 def _signing_key() -> str:
-    return os.environ.get("OPENSOLID_SESSION_SECRET", _DEFAULT_DEV_SECRET)
+    secret = os.environ.get("OPENSOLID_SESSION_SECRET")
+    if not is_local_mode():
+        if not secret or secret == _DEFAULT_DEV_SECRET or len(secret) < 16:
+            raise RuntimeError(
+                "Server mode (OPENSOLID_LOCAL_MODE=false) requires a non-default "
+                "OPENSOLID_SESSION_SECRET (>= 16 chars)."
+            )
+        return secret
+    return secret or _DEFAULT_DEV_SECRET
+
+
+def validate_server_config() -> None:
+    """Validate mandatory configuration on startup in server mode (AUTH-03)."""
+    if not is_local_mode():
+        _ = _signing_key()
+
+
+def revoke_session_token(token: str) -> None:
+    _REVOKED_TOKENS.add(token)
 
 
 def is_local_mode() -> bool:
@@ -124,6 +143,15 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     token = request.headers.get("X-Session-Token")
 
     if token:
+        if token in _REVOKED_TOKENS:
+            raise ProblemError(
+                403,
+                "SESSION_REVOKED",
+                "Session revoked",
+                "This session token has been logged out or revoked.",
+                "Sign in again to obtain a new session token.",
+                trace_id=trace_id,
+            )
         verified = verify_session_token(token)
         if verified is None:
             raise ProblemError(
@@ -135,6 +163,16 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
                 trace_id=trace_id,
             )
         org_id, user_id, token_role = verified
+        user_row = db.get(User, user_id)
+        if user_row is not None and not user_row.is_active:
+            raise ProblemError(
+                403,
+                "USER_DISABLED",
+                "Account disabled",
+                f"User '{user_id}' is disabled.",
+                "Contact organization administrator.",
+                trace_id=trace_id,
+            )
         mem = db.execute(
             select(Membership).where(Membership.org_id == org_id, Membership.user_id == user_id)
         ).scalar_one_or_none()

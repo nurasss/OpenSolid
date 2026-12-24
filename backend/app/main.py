@@ -65,6 +65,8 @@ from app.core.security import (
     is_local_mode,
     make_signed_session_token,
     require_permission,
+    revoke_session_token,
+    validate_server_config,
 )
 from app.db import session as db_sess
 from app.db.models import (
@@ -75,7 +77,6 @@ from app.db.models import (
     ExternalIdMapping,
     Membership,
     Operation,
-    OutboxEvent,
     Project,
     Revision,
     Transfer,
@@ -85,6 +86,7 @@ from app.services.revision_service import (
     IMMUTABLE_STATUSES,
     apply_impact_decision,
     build_impact_preview,
+    commit_revision_transaction,
     compute_geometry_hash,
     create_conflict,
     resolve_conflict,
@@ -113,8 +115,9 @@ _PART_CACHES: dict[tuple[str, int], PartRebuildCache] = {}
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_server_config()
     Base.metadata.create_all(bind=db_sess.engine)
-    if os.environ.get("OPENSOLID_AUTO_SEED", "true").lower() in ("1", "true", "yes"):
+    if is_local_mode() and os.environ.get("OPENSOLID_AUTO_SEED", "true").lower() in ("1", "true", "yes"):
         with db_sess.SessionLocal() as db:
             seed_demo_project(db)
     yield
@@ -122,7 +125,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.1.0",
+    version="1.2.0",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -272,10 +275,25 @@ def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "localMode": is_local_mode(),
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
+
+
+@app.get("/readyz")
+def readyz(db: Session = Depends(get_db)) -> JSONResponse:
+    """Readiness probe verifying live DB connectivity (OPS-01)."""
+    from sqlalchemy import text
+
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "unavailable", "db": "down"})
+    return JSONResponse(
+        status_code=200,
+        content={"status": "ready", "db": "ok", "version": "1.2.0", "localMode": is_local_mode()},
+    )
 
 
 @app.post("/v1/auth/session")
@@ -283,7 +301,19 @@ def api_issue_session(
     payload: dict[str, Any],
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Issue a signed session token for an active DB member (used in server mode & login flows)."""
+    """Issue a signed session token for an active DB member (LOCAL/TEST MODE ONLY).
+
+    In server mode (OPENSOLID_LOCAL_MODE=false), ID-only session minting is forbidden —
+    callers must authenticate via trusted OpenID Connect (Authorization Code + PKCE).
+    """
+    if not is_local_mode() and os.environ.get("OPENSOLID_ALLOW_TEST_SESSION_MINT", "").lower() not in ("1", "true"):
+        raise ProblemError(
+            403,
+            "OIDC_REQUIRED",
+            "Trusted identity proof required",
+            "Server mode forbids issuing sessions from bare orgId/userId. Complete OIDC Authorization Code + PKCE sign-in.",
+            "Sign in via the configured OpenID Connect provider.",
+        )
     org_id = str(payload.get("orgId", "")).strip()
     user_id = str(payload.get("userId", "")).strip()
     if not org_id or not user_id:
@@ -308,6 +338,13 @@ def api_issue_session(
         "canExport": mem.can_export,
         "canRemoteAssist": mem.can_remote_assist,
     }
+
+
+@app.post("/v1/auth/logout")
+def api_logout(x_session_token: str | None = Header(default=None, alias="X-Session-Token")) -> dict[str, Any]:
+    if x_session_token:
+        revoke_session_token(x_session_token)
+    return {"status": "logged_out"}
 
 
 # ---------------- Projects & CORE-01/PKG-01 ----------------
@@ -629,15 +666,33 @@ def create_revision(
                 diagnostics={"conflictId": cfl.conflict_id, "serverRev": art.current_rev},
             )
 
-    # Async queue mode (202 Accepted)
+    # Async queue mode (202 Accepted) — persist FULL command payload & conditions for worker!
     if prefer and "respond-async" in prefer.lower():
+        snapshot = payload.get("snapshot", {})
         op, _job = enqueue_job(
             db,
             principal.org_id,
             kind="create_revision",
-            payload={"artifactId": art.artifact_id, "rev": art.current_rev + 1},
+            payload={
+                "artifactId": art.artifact_id,
+                "expectedRev": art.current_rev,
+                "snapshot": snapshot,
+                "metrics": payload.get("metrics", {}),
+                "idempotencyKey": idempotency_key,
+                "fingerprint": fingerprint,
+                "scope": scope,
+                "userId": principal.user_id,
+                "role": principal.role,
+                "traceId": principal.trace_id,
+            },
         )
-        body = {"operationId": op.operation_id, "status": "accepted", "artifactId": art.artifact_id}
+        body = {
+            "operationId": op.operation_id,
+            "statusUrl": f"/v1/operations/{op.operation_id}",
+            "status": "accepted",
+            "artifactId": art.artifact_id,
+            "expectedRev": art.current_rev,
+        }
         store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 202, body)
         db.commit()
         return JSONResponse(status_code=202, content=body)
@@ -646,8 +701,7 @@ def create_revision(
     metrics: dict[str, Any] = payload.get("metrics", {})
     release_blocked = False
     ghash: str | None = None
-    prev_rev = art.current_rev
-    new_rev = prev_rev + 1
+    new_rev = art.current_rev + 1
     if art.kind == "part" and snapshot.get("features"):
         rep = _rebuild_from_snapshot(art.artifact_id, snapshot, rev=new_rev, use_cache=False)
         release_blocked = rep.release_blocked
@@ -655,68 +709,23 @@ def create_revision(
             metrics = rep.body.to_metrics_dict()
             ghash = compute_geometry_hash(metrics, snapshot=snapshot)
 
-    art.current_rev = new_rev
-    art.status = "draft"
-    # New revision invalidates prior contour confirmation (SLD-S03 / X32!)
-    if art.confirmed_contour_hash and ghash != art.confirmed_contour_hash:
-        art.is_stale = True
-        art.stale_reason = "Geometry changed in new revision; planar contour must be re-confirmed before OpenLaser release."
-        art.confirmed_contour_hash = None
-        art.confirmed_contour_face_ref = None
-        art.confirmed_contour_data = None
-    elif art.confirmed_contour_hash:
-        # Even if identical geometry, require confirmation against the new revision number
-        art.confirmed_contour_hash = None
-        art.confirmed_contour_face_ref = None
-        art.confirmed_contour_data = None
-        art.is_stale = True
-        art.stale_reason = "New revision created; re-confirm planar contour before OpenLaser release."
-
-    rev_obj = Revision(
-        org_id=principal.org_id,
-        artifact_id=art.artifact_id,
-        rev=new_rev,
-        status="draft",
-        snapshot=snapshot,
-        metrics=metrics,
-        geometry_hash=ghash,
-        author_id=principal.user_id,
-        release_blocked=release_blocked,
-    )
-    db.add(rev_obj)
-    # Atomic outbox event (SYNC-11)
-    db.add(
-        OutboxEvent(
-            event_id=f"obx-{uuid.uuid4().hex[:10]}",
-            org_id=principal.org_id,
-            topic="artifact.revision.created",
-            operation_key=idempotency_key or f"auto-{uuid.uuid4().hex[:8]}",
-            payload={"artifactId": art.artifact_id, "rev": new_rev, "geometryHash": ghash},
-            status="pending",
-        )
-    )
-    resp_body: dict[str, Any] = {
-        "artifactId": art.artifact_id,
-        "rev": new_rev,
-        "previousRev": prev_rev,
-        "status": "draft",
-        "metrics": metrics,
-        "geometryHash": ghash,
-        "releaseBlocked": release_blocked,
-    }
-    store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 201, resp_body)
-    log_audit(
+    resp_body = commit_revision_transaction(
         db,
         principal,
-        action="artifact.revision.create",
-        target_type="artifact",
-        target_id=art.artifact_id,
-        prev_rev=prev_rev,
-        new_rev=new_rev,
-        meta={"releaseBlocked": release_blocked},
+        art,
+        snapshot,
+        metrics=metrics,
+        release_blocked=release_blocked,
+        geometry_hash=ghash,
+        idempotency_key=idempotency_key,
     )
+    store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 201, resp_body)
     db.commit()
-    return JSONResponse(status_code=201, content=resp_body, headers={"ETag": f'"{new_rev}"'})
+    return JSONResponse(
+        status_code=201,
+        content=resp_body,
+        headers={"ETag": f'"{art.current_rev}"'},
+    )
 
 
 # ---------------- Sketch Solve ----------------

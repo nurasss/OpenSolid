@@ -58,9 +58,10 @@ def test_v1_1_server_mode_rejects_forged_headers_and_requires_membership(tmp_pat
         assert r_bad.status_code == 403
         assert r_bad.json()["code"] == "INVALID_SESSION"
 
-        # 5. Auth session issuance endpoint works for member, rejects non-member
+        # 5. v1.2.0 contract upgrade: bare orgId/userId session issuance MUST be rejected in server mode
         r_login = client.post("/v1/auth/session", json={"orgId": "org_srv", "userId": "usr_member"})
-        assert r_login.status_code == 200 and r_login.json()["sessionToken"]
+        assert r_login.status_code == 403
+        assert r_login.json()["code"] == "OIDC_REQUIRED"
         r_login_bad = client.post("/v1/auth/session", json={"orgId": "org_srv", "userId": "usr_outsider"})
         assert r_login_bad.status_code == 403
 

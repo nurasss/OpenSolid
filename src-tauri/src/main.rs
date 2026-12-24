@@ -7,7 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use opensolid_local_store::{atomic_write_verified, commit_local_transaction, OutboxEntry};
+use opensolid_local_store::{
+    atomic_write_verified, commit_local_transaction, recover_incomplete_transactions, OutboxEntry,
+};
 use serde_json::{json, Value};
 use tauri::{Manager, RunEvent};
 
@@ -190,6 +192,11 @@ fn commit_local_tx(
 }
 
 #[tauri::command]
+fn recover_local_tx(workspace_dir: String) -> Result<bool, String> {
+    recover_incomplete_transactions(Path::new(&workspace_dir)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn backend_health(host_port: Option<String>) -> Result<Value, String> {
     let target = host_port.unwrap_or_else(|| "127.0.0.1:8000".to_string());
     probe_backend_health(&target, 1500)
@@ -219,6 +226,7 @@ fn main() {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "localStoreReady": true,
+            "journalRecoveryReady": true,
             "backendDetected": find_repo_backend().is_some(),
         });
         println!("{}", serde_json::to_string_pretty(&info).unwrap());
@@ -241,6 +249,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             atomic_save,
             commit_local_tx,
+            recover_local_tx,
             backend_health,
             app_info
         ])

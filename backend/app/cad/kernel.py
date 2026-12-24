@@ -554,7 +554,27 @@ def wrap_body_result(
     feature_id: str,
     prev_registry: TopoRegistry | None = None,
     op: Any | None = None,
+    compute_metrics: bool = True,
 ) -> BodyResult:
+    bbox = compute_bbox(shape)
+    if not compute_metrics:
+        return BodyResult(
+            body_id=body_id,
+            shape=shape,
+            registry=prev_registry if prev_registry is not None else TopoRegistry(),
+            volume_mm3=0.0,
+            surface_area_mm2=0.0,
+            bbox=bbox,
+            solid_count=1,
+            shell_count=1,
+            face_count=0,
+            edge_count=0,
+            is_closed=True,
+            open_edge_count=0,
+            is_valid=True,
+            face_summaries=[],
+            edge_summaries=[],
+        )
     new_reg, face_sums, edge_sums = _rebuild_summaries_and_registry(
         shape, feature_id, prev_registry, op=op
     )
@@ -566,7 +586,7 @@ def wrap_body_result(
         registry=new_reg,
         volume_mm3=compute_volume(shape),
         surface_area_mm2=compute_surface_area(shape),
-        bbox=compute_bbox(shape),
+        bbox=bbox,
         solid_count=_count_entities(shape, TopAbs_SOLID),
         shell_count=_count_entities(shape, TopAbs_SHELL),
         face_count=len(face_sums),
@@ -609,6 +629,7 @@ def op_extrude(
     plane_normal: tuple[float, float, float] = (0.0, 0.0, 1.0),
     base_body: BodyResult | None = None,
     operation: str = "add",
+    compute_metrics: bool = True,
 ) -> BodyResult:
     if distance_mm <= 0:
         raise KernelError("Extrusion distance must be > 0 mm.")
@@ -625,7 +646,7 @@ def op_extrude(
         raise KernelError(f"Extrude failed for feature '{feature_id}'.")
     tool = prism.Shape()
     if base_body is None:
-        return wrap_body_result(body_id, tool, feature_id)
+        return wrap_body_result(body_id, tool, feature_id, compute_metrics=compute_metrics)
     if operation == "cut":
         op = BRepAlgoAPI_Cut(base_body.shape, tool)
     else:
@@ -633,7 +654,14 @@ def op_extrude(
     op.Build()
     if not op.IsDone():
         raise KernelError(f"Boolean {operation} failed in extrude '{feature_id}'.")
-    return wrap_body_result(body_id, op.Shape(), feature_id, prev_registry=base_body.registry, op=op)
+    return wrap_body_result(
+        body_id,
+        op.Shape(),
+        feature_id,
+        prev_registry=base_body.registry,
+        op=op,
+        compute_metrics=compute_metrics,
+    )
 
 
 def op_cut(
@@ -645,6 +673,7 @@ def op_cut(
     through_all: bool = True,
     plane_origin: tuple[float, float, float] | None = None,
     plane_normal: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    compute_metrics: bool = True,
 ) -> BodyResult:
     """Cut a profile through or into base_body."""
     bb = base_body.bbox
@@ -677,7 +706,78 @@ def op_cut(
     if not cut_op.IsDone():
         raise KernelError(f"Boolean cut failed for '{feature_id}'.")
     return wrap_body_result(
-        body_id, cut_op.Shape(), feature_id, prev_registry=base_body.registry, op=cut_op
+        body_id,
+        cut_op.Shape(),
+        feature_id,
+        prev_registry=base_body.registry,
+        op=cut_op,
+        compute_metrics=compute_metrics,
+    )
+
+
+def build_cut_tool_shape(
+    base_bbox: BBox,
+    profile: dict[str, Any],
+    depth_mm: float | None = None,
+    through_all: bool = True,
+    plane_origin: tuple[float, float, float] | None = None,
+    plane_normal: tuple[float, float, float] = (0.0, 0.0, 1.0),
+) -> TopoDS_Shape:
+    """Build the prism tool solid for a boolean cut against base_bbox."""
+    sx, sy, sz = base_bbox.size
+    diag = math.sqrt(sx * sx + sy * sy + sz * sz) + 10.0
+    if plane_origin is None:
+        if through_all:
+            plane_origin = (0.0, 0.0, base_bbox.zmin - 1.0)
+            cut_dist = sz + 2.0
+        else:
+            plane_origin = (0.0, 0.0, base_bbox.zmax)
+            cut_dist = -(float(depth_mm or 1.0))
+    else:
+        cut_dist = diag if through_all else float(depth_mm or 1.0)
+
+    ax = _plane_frame(plane_origin, plane_normal)
+    face = build_face_from_profile(profile, ax)
+    vec = gp_Vec(
+        plane_normal[0] * cut_dist,
+        plane_normal[1] * cut_dist,
+        plane_normal[2] * cut_dist,
+    )
+    prism = BRepPrimAPI_MakePrism(face, vec)
+    prism.Build()
+    if not prism.IsDone():
+        raise KernelError("Cut tool prism failed.")
+    return prism.Shape()
+
+
+def op_cut_batch(
+    body_id: str,
+    feature_id: str,
+    base_body: BodyResult,
+    tool_shapes: list[TopoDS_Shape],
+    compute_metrics: bool = True,
+) -> BodyResult:
+    """Exact multi-tool OCCT boolean cut (O(N) instead of O(N^2) sequential cuts)."""
+    if not tool_shapes:
+        return base_body
+    args = List_TopoDS_Shape()
+    args.Append(base_body.shape)
+    tools = List_TopoDS_Shape()
+    for t in tool_shapes:
+        tools.Append(t)
+    cut_op = BRepAlgoAPI_Cut()
+    cut_op.SetArguments(args)
+    cut_op.SetTools(tools)
+    cut_op.Build()
+    if not cut_op.IsDone():
+        raise KernelError(f"Batched boolean cut failed for '{feature_id}'.")
+    return wrap_body_result(
+        body_id,
+        cut_op.Shape(),
+        feature_id,
+        prev_registry=base_body.registry,
+        op=cut_op,
+        compute_metrics=compute_metrics,
     )
 
 

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import log_audit
 from app.core.errors import ProblemError
 from app.core.security import Principal, require_permission
-from app.db.models import Artifact, ConflictRecord, Revision, Transfer
+from app.db.models import Artifact, ConflictRecord, OutboxEvent, Revision, Transfer
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"in_review"},
@@ -496,3 +496,87 @@ def resolve_conflict(
         "Use 'save_copy' or 'manual_merge'.",
         trace_id=principal.trace_id,
     )
+
+
+def commit_revision_transaction(
+    db: Session,
+    principal: Principal,
+    art: Artifact,
+    snapshot: dict[str, Any],
+    *,
+    metrics: dict[str, Any] | None = None,
+    release_blocked: bool = False,
+    geometry_hash: str | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Single authoritative transaction creating a new revision (sync API & async worker).
+
+    Caller is responsible for auth/permission check, expected_rev check, and db.commit().
+    """
+    prev_rev = art.current_rev
+    new_rev = prev_rev + 1
+    final_metrics = dict(metrics) if metrics is not None else {}
+
+    art.current_rev = new_rev
+    art.status = "draft"
+    art.snapshot_version = int(getattr(art, "snapshot_version", 1) or 1) + 1
+
+    # New revision ALWAYS invalidates prior contour confirmation (SLD-S03 / X32 / VER-01)
+    if art.confirmed_contour_hash and geometry_hash != art.confirmed_contour_hash:
+        art.is_stale = True
+        art.stale_reason = (
+            "Geometry changed in new revision; planar contour must be re-confirmed before OpenLaser release."
+        )
+        art.confirmed_contour_hash = None
+        art.confirmed_contour_face_ref = None
+        art.confirmed_contour_data = None
+    elif art.confirmed_contour_hash:
+        art.confirmed_contour_hash = None
+        art.confirmed_contour_face_ref = None
+        art.confirmed_contour_data = None
+        art.is_stale = True
+        art.stale_reason = "New revision created; re-confirm planar contour before OpenLaser release."
+
+    rev_obj = Revision(
+        org_id=principal.org_id,
+        artifact_id=art.artifact_id,
+        rev=new_rev,
+        status="draft",
+        snapshot=snapshot,
+        metrics=final_metrics,
+        geometry_hash=geometry_hash,
+        author_id=principal.user_id,
+        release_blocked=release_blocked,
+    )
+    db.add(rev_obj)
+    db.add(
+        OutboxEvent(
+            event_id=f"obx-{uuid.uuid4().hex[:10]}",
+            org_id=principal.org_id,
+            topic="artifact.revision.created",
+            operation_key=idempotency_key or f"auto-{uuid.uuid4().hex[:8]}",
+            payload={"artifactId": art.artifact_id, "rev": new_rev, "geometryHash": geometry_hash},
+            status="pending",
+        )
+    )
+    log_audit(
+        db,
+        principal,
+        action="artifact.revision.created",
+        target_type="artifact",
+        target_id=art.artifact_id,
+        prev_rev=prev_rev,
+        new_rev=new_rev,
+        meta={"geometryHash": geometry_hash, "releaseBlocked": release_blocked},
+    )
+    db.flush()
+    return {
+        "artifactId": art.artifact_id,
+        "rev": new_rev,
+        "previousRev": prev_rev,
+        "snapshotVersion": art.snapshot_version,
+        "status": "draft",
+        "metrics": final_metrics,
+        "geometryHash": geometry_hash,
+        "releaseBlocked": release_blocked,
+    }

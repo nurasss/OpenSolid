@@ -12,8 +12,9 @@ node_modules/
 frontend/dist/
 frontend/coverage/
 
-# Rust / Tauri
+# Rust / Tauri / release bundles
 src-tauri/target/
+dist/
 
 # Local runtime / databases / caches
 *.db

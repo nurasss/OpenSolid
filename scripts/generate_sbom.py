@@ -53,7 +53,7 @@ def main() -> None:
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
-        "name": "OpenSolid-1.1.0",
+        "name": "OpenSolid-1.2.0",
         "documentNamespace": f"https://opensolid.nuraslabs.local/spdx/{uuid.uuid4()}",
         "creationInfo": {
             "created": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),

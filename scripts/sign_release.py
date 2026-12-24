@@ -92,6 +92,11 @@ def collect_targets() -> list[Path]:
         p = ROOT / rel
         if p.is_file() and p not in targets:
             targets.append(p)
+    dist_dir = ROOT / "dist"
+    if dist_dir.is_dir():
+        for p in sorted(dist_dir.iterdir()):
+            if p.is_file() and (p.name.endswith(".deb") or p.name.endswith(".tar.gz")) and p not in targets:
+                targets.append(p)
     return sorted(targets, key=lambda x: x.relative_to(ROOT).as_posix())
 
 
@@ -113,7 +118,7 @@ def main() -> None:
 
     provenance = {
         "product": "OpenSolid",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "organization": "NURAS LABS",
         "commit": git_head(),
         "builtAtUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

@@ -1,73 +1,55 @@
-# OpenSolid v1.1.0 — Параметрические детали и сборки (NURAS LABS, Волна 5)
+# OpenSolid v1.2.0 — Параметрические детали и сборки (NURAS LABS, Волна 5)
 
-Параметрическая 3D CAD и сборочная система, реализованная строго по ТЗ `OpenSolid-TZ-tt9qj8.pdf` (`v1.1.0`).
+Параметрическая 3D CAD и сборочная система, доведённая до релиз-кандидата **v1.2.0** в ветке `release/1.2.0` по ТЗ `OpenSolid-v1.2.0-TZ.md` и обоим предыдущим ревью (`5bde5d3`, `c41e6d2`).
 
-## Что исправлено и добавлено в v1.1.0
-1. **Закрыты все 5 дефектов независимого ревью** (`backend/tests_acceptance/test_opensolid_acceptance.py` — 5/5 passed в отдельном процессе pytest без ослабления проверок):
-   - **Неизменяемость опубликованных ревизий (`REV-01`)**: `rebuild` (`preview=false`), `rebind`, `add_occurrence`, `update_occurrence` на статусах `in_review`/`approved`/`published`/`archived` возвращают `409 REVISION_IMMUTABLE`. Кэш перестроения разделён по ключу `(artifact_id, rev)`.
-   - **Точный хэш геометрии (`SLD-S03`, `X32`)**: `compute_geometry_hash` учитывает грани, нормали, центроиды, число петель, параметры признаков и `face_loops`. При изменении геометрии подтверждение контура сбрасывается и `is_stale=true`.
-   - **Реальные ревизии в BOM (`SLD-S02`, `F06`)**: удалены хардкоды объёмов. Демо-сборка `asm_plates_01` ссылается на реально построенные OCCT-тела `part_plate_01@1` (10 мм, `48 000 мм³`, qty=3, 1 скрыт) и `part_plate_02@2` (12 мм, `57 600 мм³`, qty=1).
-   - **Строгая загрузка `(partId, partRev)` в сборке и сечении (`SLD-S02`, `F04`–`F06`)**: отсутствующие ссылки возвращают `404 PART_NOT_FOUND` / `PART_REVISION_NOT_FOUND` без dummy-фолбэка. Сечение `z=11 мм` возвращает строго `['occ_4']`.
-   - **Серверная сверка X32 контура (`SLD-S03`, `F08`, `X32`)**: `propose_transfer` и `accept_transfer` проверяют `units == "mm"`, `isPlanar`, `thicknessMm`, `outerLoop` и `innerLoops` по сохранённому `confirmed_contour_data` и реальной ревизии (несовпадение → `422 CONTOUR_PAYLOAD_MISMATCH`).
-2. **Строгий серверный режим аутентификации (`OPENSOLID_LOCAL_MODE=false`)**: `POST /v1/auth/session` выдаёт 5-частный HMAC-SHA256 `X-Session-Token` с истечением срока; клиентские заголовки ролей игнорируются, требуется активная запись `Membership` в БД.
-3. **100% offline UI + произвольный редактор деталей**: удалены внешние шрифты Google Fonts; добавлены создание пустых проектов/деталей, произвольный 2D эскиз (точки, линии, окружности, ограничения, `Rect` / `L-Polygon` / `Circle`, живой SVD DOF и MUS-конфликты, `Extrude → Part` / `Cut → Part`), произвольный стек 3D-признаков (`extrude`/`cut`/`fillet`/`chamfer`), управление вхождениями сборки, реальный `GET /v1/parts/{id}/face-loops` для X32.
-4. **Полноценное Desktop-приложение на Tauri v2 (`src-tauri/`)**: реальный бинарник `opensolid-desktop` (Tauri v2 + WebKit2GTK 4.1) со встроенным `frontend/dist`, IPC-командами (`atomic_save`, `commit_local_tx`, `backend_health`, `app_info`) и автоматическим управлением локальным FastAPI sidecar.
-5. **Надёжная поставка**: постоянный Ed25519 ключ вне репозитория (`qa/reports/release_pubkey.pem` опубликован), независимый верификатор `scripts/verify_release.py`, честные бенчмарки (реальный FastAPI HTTP ack + uncached + incremental 50-feature), строгий offline Playwright E2E, `ops/restore_verify.sh` с `PRAGMA integrity_check` и `pg_restore`.
+## Что исправлено и реализовано в v1.2.0
+1. **Закрыты все 4 дефекта ревью v1.1.0** (все воспроизведены до правки и подтверждены после исправления):
+   - **`OFF-01` (P0 · `SYNC-11`)**: в [App.tsx](frontend/src/App.tsx) и [types.ts](frontend/src/lib/types.ts) `flushOutbox` больше **не подставляет активную деталь**. Каждая команда хранит неизменяемый адрес (`orgId`, `userId`, `projectId`, `artifactId`, `baseRev`, `idempotencyKey`, `fingerprint`), выполняется импорт старой очереди `opensolid_offline_outbox_v1`, обработка `401`/`403`/`404`/`409`/`412`. Проверено `offline_switch.py` → `[67200.0, 57600.0]`.
+   - **`JOB-01..03` (P0 · `API-02`)**: в [revision_service.py](backend/app/services/revision_service.py), [worker.py](backend/app/worker.py) и [main.py](backend/app/main.py) синхронный `201` и фоновый `202` (`Prefer: respond-async`) используют единую транзакцию `commit_revision_transaction()`. Воркер выполняет атомарный захват с `worker_id` и `lease_until` (`FOR UPDATE SKIP LOCKED` на PostgreSQL, conditional `UPDATE` на SQLite), перепроверяет права, отмену и `expectedRev`. Проверено `test_followup.py` (3/3) и гонкой двух воркеров на **живом PostgreSQL 16.16** (`[True, False]`).
+   - **`LOC-01..04` (P0 · `OPS-11`, `SYNC-11`)**: в [local_store.rs](src-tauri/src/local_store.rs) реализован атомарный write-ahead журнал `.cache/tx.journal` с предварительной проверкой каталогов, fsync + контрольными суммами, откатом и восстановлением `recover_incomplete_transactions()`. Проверено `storage_test.rs` (5/5).
+   - **`MIG-01..03` (P1 · `SLD-S02`)**: миграция [0003_v1_2_schema_and_demo_upgrade.py](backend/alembic/versions/0003_v1_2_schema_and_demo_upgrade.py) (`revision = "0003_v1_2_schema_upgrade"`, совместимо с PostgreSQL `VARCHAR(32)`) добавляет `artifacts.snapshot_version`, `jobs.max_attempts/worker_id/lease_until` и безопасно восстанавливает эталонную пару `part_plate_02@2` только для **неизменённого** заводского демо `5bde5d3`. Проверено `upgrade.py` (`BOM 200`).
+2. **Ускорение OCCT `PERF-01` (в 12.3× быстрее)**: отложенный расчёт промежуточных GProp/BRepCheck + точный multi-tool `BRepAlgoAPI_Cut` (`op_cut_batch`) в [kernel.py](backend/app/cad/kernel.py) и [rebuild_engine.py](backend/app/cad/rebuild_engine.py). Полное некэшированное перестроение 50 признаков (3 разогрева + **30 прогонов**): **749.36 мс p95** (цель ≤ 3 000 мс, объём `480 400,0 мм³`, `50` петель).
+3. **Усиление серверной безопасности (`AUTH-01/03`, `OPS-01`)**: в [security.py](backend/app/core/security.py) и [main.py](backend/app/main.py) серверный режим (`OPENSOLID_LOCAL_MODE=false`) требует непустой не-dev `OPENSOLID_SESSION_SECRET`, запрещает автосид демоданных, запрещает выдачу сессии по голым `orgId`/`userId` (`403 OIDC_REQUIRED`), проверяет `user.is_active` и отзыв токенов (`/v1/auth/logout`). Добавлен `/readyz` с проверкой БД.
+4. **Реальный установщик Linux `.deb` + Desktop Tauri v2 v1.2.0**: [scripts/build_deb.sh](scripts/build_deb.sh) собирает `dist/opensolid-desktop_1.2.0_amd64.deb` (`2.3 MB`, WebKit2GTK 4.1, Tauri v2, без `__pycache__`).
+5. **Все 5 исходных тестов ревью `5bde5d3`** сохранены побайтно (`SHA-256: 5191994e...`) и проходятся в отдельном процессе pytest.
 
-## Установка с чистого клона
+## Быстрый старт и установка
 ```bash
+# 1. Установка зависимостей
 python3 -m venv .venv
 .venv/bin/pip install --only-binary=:all: \
   cadquery-ocp ezdxf scipy numpy fastapi "uvicorn[standard]" sqlalchemy alembic \
   "psycopg[binary]" pytest httpx pydantic cryptography ruff mypy psutil python-multipart pillow playwright
 
+# 2. Миграция (всегда из каталога backend/)
 (cd backend && PYTHONPATH=. ../.venv/bin/alembic -c alembic.ini upgrade head)
-(cd frontend && npm install && npm run build)
-```
 
-## Быстрый старт (локальный режим, без облака и регистрации)
-```bash
-# Backend + встроенный frontend/dist на http://127.0.0.1:8000
+# 3. Сборка фронтенда и запуск
+(cd frontend && npm install && npm run build)
 PYTHONPATH=backend OPENSOLID_LOCAL_MODE=true OPENSOLID_AUTO_SEED=true \
   .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-# Dev-режим фронтенда с HMR
-cd frontend && npm run dev
+# 4. Сборка Desktop Tauri v2 и .deb пакета (Ubuntu 24.04 x64)
+(cd src-tauri && cargo test --lib && cargo build --release)
+bash scripts/build_deb.sh
 ```
 
-## Запуск Desktop (Tauri v2, Ubuntu 24.04 x64)
-Системные пакеты: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf build-essential libgtk-3-dev libjavascriptcoregtk-4.1-dev`.
-```bash
-cd src-tauri
-cargo test --lib
-cargo build --release
-./target/release/opensolid-desktop --self-check
-./target/release/opensolid-desktop
-```
+## Подтверждённые результаты в этой среде
+- **Backend**: `ruff` 0 ошибок, `mypy` 0 ошибок (30 файлов), `pytest backend/tests/` (51 тест), `test_opensolid_acceptance.py` (5/5 в отдельном процессе).
+- **Реальный PostgreSQL 16.16**: миграция `0001 → 0002 → 0003`, `/readyz`, гонка двух воркеров `JOB-02` (`[True, False]`), живой `pg_dump` / `pg_restore` replay (`projects=1, artifacts=3, revisions=5`).
+- **Rust / Desktop Tauri v2**: `cargo test --lib` (4/4), `storage_test.rs` (5/5), бинарник v1.2.0 (`journalRecoveryReady: true`), пакет `opensolid-desktop_1.2.0_amd64.deb` (`2.3 MB`).
+- **Frontend & E2E**: `tsc --noEmit`, Vitest (4/4), `vite build`, строгий offline Playwright E2E (0 упавших/внешних запросов, RU/KK/EN, 9 казахских глифов, X32 12 мм HTTP 201, 200% zoom, `offline_switch.py`).
+- **Бенчмарки ([perf_report.json](qa/reports/perf_report.json))**:
+  - Cold start: `2715.46 ms` (≤ 5000 ms) — **PASS**
+  - Full uncached 50-feature p95 (30 runs): **`749.36 ms`** (≤ 3000 ms) — **PASS**
+  - Incremental 50-feature p95 (30 runs): **`771.08 ms`** (≤ 3000 ms) — **PASS**
+  - 100-occurrence section p95 (30 runs): `29.86 ms` (≤ 2000 ms) — **PASS**
+  - Real HTTP read / preview ack p95: `22.85 ms` / `109.17 ms` (≤ 150 ms) — **PASS**
+  - Memory growth (50 cycles): `0.02%` (≤ 10%) — **PASS**
 
-## Серверный режим и Production (Docker Compose + PostgreSQL 16)
-```bash
-POSTGRES_PASSWORD=strong-secret OPENSOLID_SESSION_SECRET=strong-secret \
-  docker compose up -d --build
-```
-В серверном режиме (`OPENSOLID_LOCAL_MODE=false`) запросы требуют валидный `X-Session-Token` (получается через `POST /v1/auth/session`).
-
-## Проверка качества и подпись релиза
-Полный 9-этапный прогон (`ruff`, `mypy`, `alembic` + `pytest`, 5 verbatim acceptance-тестов в отдельном процессе, `tsc`/`vitest`/`vite build`, `cargo test` + `cargo build --release`, `backup`/`restore`, `PERF`, строгий offline Playwright E2E, `QA` пакет, SPDX SBOM, `SHA256SUMS`, Ed25519 sign & `verify_release.py`):
-```bash
-bash scripts/ci_verify.sh
-.venv/bin/python scripts/verify_release.py
-```
-
-## Известные ограничения среды
-- Интеграционные сценарии `X26`–`X34` и `E05` проверены с `test_stub` (живые `OpenMath`/`OpenCad`/`OpenLaser`/`OpenERP` не подключены).
-- Локально проверены `Ubuntu 24.04 x64` + `Chromium` + `SQLite` + `Tauri v2 Linux binary`. Сборки/тесты `Windows 11 x64`, `macOS arm64`, `Firefox`, `Safari` и live `Docker`/`PostgreSQL 16` требуют соответствующих раннеров/сервисов.
-- Внешний GitHub Actions на аккаунте `nurasss` может быть заблокирован биллингом GitHub; локальный `scripts/ci_verify.sh` является полной проверкой релиза.
-
-## Документация и доказательная база
-- [ADR-001: Выбор ядра, допуски и профиль STEP](docs/ADR-001-solid-kernel.md)
-- [Контракт обмена и API (PKG-02, X26–X34)](docs/API-CONTRACT.md)
-- [Эксплуатация, резервное копирование и откат](docs/OPERATIONS.md)
-- [Рабочий протокол QA](qa/OpenSolid-TZ-QA.csv)
-- [Отчёт производительности](qa/reports/perf_report.json)
-- [SPDX 2.3 SBOM](qa/reports/sbom.spdx.json), [provenance.json](qa/reports/provenance.json) и [release_pubkey.pem](qa/reports/release_pubkey.pem)
+## Честные открытые блокеры для полного production GO
+- **Внешние ОС и браузеры**: Windows 11 x64 (`MSI`), macOS Apple Silicon (`DMG`, нотаризация), Firefox, Safari (нужны соответствующие раннеры).
+- **Живые смежные приложения**: `OpenMath`, `OpenCad`, `OpenLaser`, `OpenERP` (`X26`–`X34`, `E05` реальные пары не подключены в этой среде).
+- **Внешний OIDC провайдер и KMS/HSM ключ**: реализован строгий отказ без OIDC в серверном режиме, но реальный IdP/пилот и аппаратный ключ подписи ещё не подключены.
+- **GitHub Actions billing / `uploads.github.com` 401**: внешние ограничения аккаунта `nurasss` в этой среде.
+- **Статус релиза**: **RC (NO-GO для полного production до закрытия внешних блокеров)**.

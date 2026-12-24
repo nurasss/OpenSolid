@@ -38,9 +38,54 @@ type Mode = 'solid' | 'sketch' | 'assembly' | 'section';
 const OUTBOX_KEY = 'opensolid_offline_outbox_v1';
 const OFFLINE_KEY = 'opensolid_offline_mode_v1';
 
+function parsePartIdFromPath(path: string): string {
+  const m = path.match(/^\/v1\/(?:parts|artifacts)\/([^/?]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function normalizeLegacyOutboxEntry(raw: Partial<OutboxEntry>): OutboxEntry {
+  const path = typeof raw.path === 'string' ? raw.path : '';
+  const artifactId = (raw.artifactId && raw.artifactId.trim()) || parsePartIdFromPath(path);
+  const status = raw.status || (artifactId ? 'pending' : 'needs_resolution');
+  return {
+    id: raw.id || `obx-legacy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    schemaVersion: raw.schemaVersion || '1.2',
+    orgId: raw.orgId || 'org_local',
+    userId: raw.userId || 'usr_local_admin',
+    projectId: raw.projectId || '',
+    artifactId,
+    baseRev: raw.baseRev ?? null,
+    snapshotVersion: raw.snapshotVersion ?? null,
+    operationKind: raw.operationKind || 'rebuild_part',
+    method: raw.method || 'POST',
+    path,
+    body: raw.body ?? {},
+    idempotencyKey: raw.idempotencyKey || `idem-legacy-${Date.now()}`,
+    fingerprint: raw.fingerprint,
+    createdAtUtc: raw.createdAtUtc || new Date().toISOString(),
+    attempts: typeof raw.attempts === 'number' ? raw.attempts : 0,
+    nextRetryAt: typeof raw.nextRetryAt === 'number' ? raw.nextRetryAt : Date.now(),
+    status: artifactId ? status : 'needs_resolution',
+    lastError: artifactId ? raw.lastError : 'Missing explicit target artifactId; manual resolution required.',
+  };
+}
+
 function loadOutbox(): OutboxEntry[] {
   try {
-    return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]') as OutboxEntry[];
+    const parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: OutboxEntry[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === 'object') {
+        const norm = normalizeLegacyOutboxEntry(item as Partial<OutboxEntry>);
+        if (!seen.has(norm.idempotencyKey)) {
+          seen.add(norm.idempotencyKey);
+          out.push(norm);
+        }
+      }
+    }
+    return out;
   } catch {
     return [];
   }
@@ -259,58 +304,116 @@ export function App() {
   }, []);
 
   const queueOrRun = useCallback(
-    async (path: string, body: unknown, fn: () => Promise<void>) => {
+    async (
+      path: string,
+      body: unknown,
+      fn: () => Promise<void>,
+      target?: { artifactId: string; projectId?: string; baseRev?: number; snapshotVersion?: number },
+    ) => {
       if (offline) {
+        const resolvedArtifactId = target?.artifactId || parsePartIdFromPath(path);
+        const resolvedProjectId = target?.projectId ?? projectId;
+        const rawBody = JSON.stringify({
+          orgId: auth.orgId,
+          userId: auth.userId,
+          projectId: resolvedProjectId,
+          artifactId: resolvedArtifactId,
+          baseRev: target?.baseRev ?? part?.currentRev ?? null,
+          body,
+        });
         const entry: OutboxEntry = {
-          id: `obx-${Date.now()}`,
+          id: `obx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          schemaVersion: '1.2',
+          orgId: auth.orgId,
+          userId: auth.userId,
+          projectId: resolvedProjectId,
+          artifactId: resolvedArtifactId,
+          baseRev: target?.baseRev ?? part?.currentRev ?? null,
+          snapshotVersion: target?.snapshotVersion ?? null,
+          operationKind: 'rebuild_part',
           method: 'POST',
           path,
           body,
-          idempotencyKey: `idem-${Date.now()}`,
+          idempotencyKey: `idem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          fingerprint: rawBody.length.toString(16),
+          createdAtUtc: new Date().toISOString(),
           attempts: 0,
-          nextRetryAt: Date.now() + 5000,
-          status: 'pending',
+          nextRetryAt: Date.now(),
+          status: resolvedArtifactId ? 'pending' : 'needs_resolution',
         };
         setOutbox((prev) => [...prev, entry]);
-        setLastMsg(`${dict.labelOfflineQueue}: +1 (${path})`);
+        setLastMsg(`${dict.labelOfflineQueue}: +1 (${resolvedArtifactId || path})`);
         return;
       }
       await fn();
     },
-    [offline, dict.labelOfflineQueue],
+    [offline, auth.orgId, auth.userId, projectId, part?.currentRev, dict.labelOfflineQueue],
   );
 
-  // Flush outbox with exponential backoff capped at 5 minutes; stop on 403!
+  // Flush outbox strictly using each command's immutable stored target (OFF-01..04).
+  // NEVER substitutes the currently selected part, project, or user!
   const flushOutbox = useCallback(async () => {
     if (offline || outbox.length === 0) return;
     const remaining: OutboxEntry[] = [];
     for (const item of outbox) {
-      if (item.status === 'stopped_403') {
+      if (item.status === 'stopped_403' || item.status === 'needs_resolution' || item.status === 'paused_auth') {
         remaining.push(item);
         continue;
       }
+      // Do NOT send another user's or organization's queued commands!
+      if (item.orgId && item.orgId !== auth.orgId) {
+        remaining.push({ ...item, status: 'paused_auth', lastError: 'Queued for another organization.' });
+        continue;
+      }
+      if (item.userId && item.userId !== auth.userId) {
+        remaining.push({ ...item, status: 'paused_auth', lastError: 'Queued for another user.' });
+        continue;
+      }
+      const targetId = item.artifactId || parsePartIdFromPath(item.path);
+      if (!targetId) {
+        remaining.push({
+          ...item,
+          status: 'needs_resolution',
+          lastError: 'Missing explicit target artifactId — refusing to guess active document.',
+        });
+        continue;
+      }
       try {
-        const targetId = part?.artifactId || activePartId;
-        if (targetId) {
-          await api.rebuildPart(auth, targetId, (item.body as { features?: unknown[] }).features || []);
-        }
+        await api.rebuildPart(auth, targetId, (item.body as { features?: unknown[] }).features || []);
       } catch (err) {
-        if (err instanceof ApiProblemError && err.problem.status === 403) {
-          remaining.push({ ...item, status: 'stopped_403', lastError: '403 Forbidden — stopped' });
-        } else {
-          const backoffMs = Math.min(300000, 5000 * 2 ** item.attempts);
-          remaining.push({
-            ...item,
-            attempts: item.attempts + 1,
-            nextRetryAt: Date.now() + backoffMs,
-            lastError: err instanceof Error ? err.message : 'Network error',
-          });
+        if (err instanceof ApiProblemError) {
+          const st = err.problem.status;
+          if (st === 401) {
+            remaining.push({ ...item, status: 'paused_auth', lastError: '401 Unauthorized — sign in to resume.' });
+            continue;
+          }
+          if (st === 403) {
+            remaining.push({ ...item, status: 'stopped_403', lastError: '403 Forbidden — stopped' });
+            continue;
+          }
+          if (st === 404 || st === 409 || st === 412 || st === 422) {
+            remaining.push({
+              ...item,
+              status: 'needs_resolution',
+              lastError: `${st} ${err.problem.code}: ${err.problem.detail}`,
+            });
+            continue;
+          }
         }
+        const backoffMs = Math.min(300000, 5000 * 2 ** item.attempts);
+        remaining.push({
+          ...item,
+          attempts: item.attempts + 1,
+          nextRetryAt: Date.now() + backoffMs,
+          lastError: err instanceof Error ? err.message : 'Network error',
+        });
       }
     }
     setOutbox(remaining);
-    if (remaining.length === 0) await refreshProjectState();
-  }, [offline, outbox, auth, part?.artifactId, activePartId, refreshProjectState]);
+    if (remaining.length < outbox.length) {
+      await refreshProjectState(projectId, activePartId, activeAsmId);
+    }
+  }, [offline, outbox, auth, projectId, activePartId, activeAsmId, refreshProjectState]);
 
   useEffect(() => {
     if (!offline && outbox.some((i) => i.status === 'pending')) {

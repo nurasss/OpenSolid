@@ -243,13 +243,23 @@ export interface AuditItem {
 
 export interface OutboxEntry {
   id: string;
+  schemaVersion?: string;
+  orgId: string;
+  userId: string;
+  projectId: string;
+  artifactId: string;
+  baseRev?: number | null;
+  snapshotVersion?: number | null;
+  operationKind?: 'rebuild_part' | 'create_revision' | 'generic';
   method: string;
   path: string;
   body: unknown;
   idempotencyKey: string;
+  fingerprint?: string;
+  createdAtUtc?: string;
   attempts: number;
   nextRetryAt: number;
-  status: 'pending' | 'stopped_403' | 'failed';
+  status: 'pending' | 'sending' | 'paused_auth' | 'stopped_403' | 'needs_resolution' | 'failed';
   lastError?: string;
 }
 
