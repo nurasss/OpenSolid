@@ -184,3 +184,49 @@ def test_x33_lost_face_marks_stale_dimension(client_ctx) -> None:
     assert r.status_code == 201
     assert r.json()["payload"]["hasStaleRefs"] is True
     assert r.json()["payload"]["staleDimensionsCount"] == 1
+
+
+def test_x26_external_revision_history(client_ctx) -> None:
+    client, _ = client_ctx
+    headers = _headers()
+
+    def proposal(rev, **extra):
+        packet = _envelope("OpenMath", "OpenSolid", "ParameterSet", ROUTE_CASES[0][4], "sheet", rev)
+        packet.update(extra)
+        response = client.post("/v1/transfers", headers=headers, json=packet)
+        assert response.status_code == 201, response.text
+        return packet, response.json()
+
+    def decide(record, action="accept"):
+        return client.post(
+            f"/v1/transfers/{record['transferId']}/{action}", headers=headers, json={"reason": "review"}
+        )
+
+    _, accepted = proposal(1)
+    assert decide(accepted).status_code == 200
+    pending_packet, pending = proposal(1)
+    assert not pending["isStale"]
+    _, newer = proposal(2)
+    assert decide(newer, "reject").status_code == 200
+    late_packet, late = proposal(1)
+    assert late["isStale"]
+    for packet, record in [(pending_packet, pending), (late_packet, late)]:
+        retry = client.post("/v1/transfers", headers=headers, json=packet).json()
+        assert retry["transferId"] == record["transferId"] and retry["isStale"]
+        response = decide(record)
+        assert response.status_code == 412
+        assert response.json()["code"] == "STALE_TRANSFER_REVISION"
+    assert decide(accepted).json()["replayed"]
+    for rev, options in [(1, {"projectId": "other"}), (2, {}), (3, {})]:
+        _, current = proposal(rev, **options)
+        assert not current["isStale"]
+        assert decide(current).status_code == 200
+
+
+@pytest.mark.parametrize("rev", [False, True, 1.5, "2", None, 2**63])
+def test_invalid_revision_cannot_advance_history(client_ctx, rev) -> None:
+    client, _ = client_ctx
+    packet = _envelope("OpenMath", "OpenSolid", "ParameterSet", ROUTE_CASES[0][4], rev=rev)
+    response = client.post("/v1/transfers", headers=_headers(), json=packet)
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_REVISION"

@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_audit
@@ -118,12 +118,12 @@ def _validate_envelope_and_route(
             "Provide valid source metadata.",
             trace_id=principal.trace_id,
         )
-    if int(src["rev"]) < 1:
+    if type(src["rev"]) is not int or not 1 <= src["rev"] <= 2**63 - 1:
         raise ProblemError(
             422,
             "INVALID_REVISION",
             "Invalid source revision",
-            "source.rev must be >= 1.",
+            "source.rev must be a positive 64-bit integer.",
             "Set source.rev to a positive integer.",
             trace_id=principal.trace_id,
         )
@@ -412,6 +412,25 @@ def _canonical_event_fingerprint(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _sheet_history(org_id: str, project_id: str, artifact_id: str):
+    # A worksheet is external. Even rejecting a proposed change does not
+    # rewind the source sheet, and the same sheet ID can occur in many projects.
+    return (
+        Transfer.org_id == org_id,
+        Transfer.project_id == project_id,
+        Transfer.route_id == "X26",
+        Transfer.source_app == "OpenMath",
+        Transfer.source_artifact_id == artifact_id,
+    )
+
+
+def _sheet_superseded(db: Session, org_id: str, project_id: str, artifact_id: str, rev: int) -> bool:
+    newer = select(Transfer.transfer_id).where(
+        *_sheet_history(org_id, project_id, artifact_id), Transfer.source_rev > rev
+    )
+    return db.scalar(newer.limit(1)) is not None
+
+
 def propose_transfer(
     db: Session,
     principal: Principal,
@@ -503,6 +522,20 @@ def propose_transfer(
 
     norm_payload = _normalize_route_payload(route_id, envelope["payload"], principal.trace_id)
 
+    if route_id == "X26":
+        project_id = str(envelope["projectId"])
+        db.execute(
+            update(Transfer)
+            .where(
+                *_sheet_history(principal.org_id, project_id, src_art_id),
+                Transfer.source_rev < src_rev,
+                Transfer.status == "proposed",
+                Transfer.is_stale.is_(False),
+            )
+            .values(is_stale=True)
+        )
+        is_stale = is_stale or _sheet_superseded(db, principal.org_id, project_id, src_art_id, src_rev)
+
     tr = Transfer(
         transfer_id=f"trf-{uuid.uuid4().hex[:10]}",
         org_id=principal.org_id,
@@ -579,7 +612,11 @@ def accept_transfer(
         return serialize_transfer(tr, replayed=True)
     if tr.status == "rejected":
         raise ProblemError(409, "INVALID_STATE", "Transfer already rejected", "Rejected transfer cannot be accepted.", "Create a new proposal.", trace_id=principal.trace_id)
-    if tr.is_stale:
+    # Recheck pending records created before history tracking was introduced.
+    if tr.is_stale or (
+        tr.route_id == "X26"
+        and _sheet_superseded(db, tr.org_id, tr.project_id, tr.source_artifact_id, tr.source_rev)
+    ):
         raise ProblemError(
             412,
             "STALE_TRANSFER_REVISION",
