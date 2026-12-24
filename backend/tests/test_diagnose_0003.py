@@ -38,11 +38,12 @@ def v10(tmp_path_factory: pytest.TempPathFactory) -> Path:
     db = tmp_path_factory.mktemp("v10") / "v10.db"
     _alembic(db, "upgrade", "0002_v1_1_contour_data")
     now = "2026-12-01 00:00:00.000000"
-    plate = {"features": make_s01_feature_dicts(), "sketches": _default_base_sketch()}
+    features = [{**f, "resultBodyId": f"body_{f['featureId']}"} for f in make_s01_feature_dicts()]
+    plate = {"features": features, "sketches": _default_base_sketch()}
     volumes = {"partVolumes": {"part_plate_01@1": 48000.0, "part_plate_01@2": 57600.0}}
     rows = (
-        ("part_plate_01", "part", "PLT-100x50", plate, {"volumeMm3": 48000.0}),
-        (ASM, "assembly", "ASM-PLT-04", _v10_assembly(), volumes),
+        ("part_plate_01", "part", "Пластина с двумя вырезами", "PLT-100x50", plate, {"volumeMm3": 48000.0}),
+        (ASM, "assembly", "Сборка 4 пластин (SLD-S02)", "ASM-PLT-04", _v10_assembly(), volumes),
     )
     with sqlite3.connect(db) as c:
         c.execute("INSERT INTO organizations (org_id, name, created_at) VALUES ('org_local', 'o', ?)", (now,))
@@ -51,13 +52,13 @@ def v10(tmp_path_factory: pytest.TempPathFactory) -> Path:
             " created_at, updated_at) VALUES ('proj_opensolid_demo', 'org_local', 'd', 'mm', '1.0', 'u', '', ?, ?)",
             (now, now),
         )
-        for aid, kind, article, snap, metrics in rows:
+        for aid, kind, title, article, snap, metrics in rows:
             c.execute(
                 "INSERT INTO artifacts (artifact_id, org_id, project_id, kind, title, article, material_code,"
                 " current_rev, status, is_stale, owner_app, created_at, updated_at)"
-                " VALUES (?, 'org_local', 'proj_opensolid_demo', ?, 't', ?, 'STEEL_S235', 1, 'draft', 0,"
+                " VALUES (?, 'org_local', 'proj_opensolid_demo', ?, ?, ?, 'STEEL_S235', 1, 'draft', 0,"
                 " 'OpenSolid', ?, ?)",
-                (aid, kind, article, now, now),
+                (aid, kind, title, article, now, now),
             )
             _add_revision(c, aid, 1, snap, now, metrics)
     return db
