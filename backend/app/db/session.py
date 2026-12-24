@@ -9,15 +9,17 @@ from pathlib import Path
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-DEFAULT_DB_PATH = Path(os.environ.get("OPENSOLID_DATA_DIR", "/home/antigravity/OpenSolid/data")) / "opensolid.db"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_DB_PATH = Path(os.environ.get("OPENSOLID_DATA_DIR", str(_REPO_ROOT / "data"))) / "opensolid.db"
 
 
 def get_database_url() -> str:
     url = os.environ.get("DATABASE_URL")
     if url:
         return url
-    DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    return f"sqlite:///{DEFAULT_DB_PATH}"
+    data_dir = Path(os.environ.get("OPENSOLID_DATA_DIR", str(_REPO_ROOT / "data")))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{data_dir / 'opensolid.db'}"
 
 
 class Base(DeclarativeBase):

@@ -3,6 +3,13 @@
 Message identifiers (eventId, operationId, artifactId) NEVER grant permissions.
 Authoritative services always resolve actor role, org_id, and explicit capability
 flags (can_export, can_remote_assist) from the verified session / DB membership.
+
+Strictly separates:
+- Local single-user offline mode (`OPENSOLID_LOCAL_MODE=true`): allows local role switching
+  without cloud registration (TZ p. 12).
+- Server mode (`OPENSOLID_LOCAL_MODE=false`): strictly REQUIRES a valid signed
+  `X-Session-Token` AND an active DB `Membership` row. Never trusts `X-User-Role`,
+  `X-Org-Id`, `X-User-Id`, or `X-Can-Export` headers in server mode.
 """
 
 from __future__ import annotations
@@ -10,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import time
 from dataclasses import dataclass
 from typing import Final
 
@@ -39,8 +47,16 @@ ROLE_PERMISSIONS: Final[dict[str, frozenset[str]]] = {
     "auditor": frozenset({"read_published", "audit_read"}),
 }
 
-SESSION_SIGNING_KEY = os.environ.get("OPENSOLID_SESSION_SECRET", "opensolid-local-dev-key-change-in-prod")
-LOCAL_OFFLINE_MODE = os.environ.get("OPENSOLID_LOCAL_MODE", "true").lower() in ("1", "true", "yes")
+_DEFAULT_DEV_SECRET = "opensolid-local-dev-key-change-in-prod"
+DEFAULT_TOKEN_TTL_SECONDS = 8 * 3600
+
+
+def _signing_key() -> str:
+    return os.environ.get("OPENSOLID_SESSION_SECRET", _DEFAULT_DEV_SECRET)
+
+
+def is_local_mode() -> bool:
+    return os.environ.get("OPENSOLID_LOCAL_MODE", "true").lower() in ("1", "true", "yes")
 
 
 @dataclass(frozen=True)
@@ -60,37 +76,61 @@ class Principal:
         return perm in ROLE_PERMISSIONS.get(self.role, frozenset())
 
 
-def make_signed_session_token(org_id: str, user_id: str, role: str) -> str:
-    payload = f"{org_id}:{user_id}:{role}"
-    sig = hmac.new(SESSION_SIGNING_KEY.encode(), payload.encode(), hashlib.sha256).hexdigest()[:24]
+def make_signed_session_token(
+    org_id: str,
+    user_id: str,
+    role: str,
+    ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS,
+) -> str:
+    exp = int(time.time()) + ttl_seconds
+    payload = f"{org_id}:{user_id}:{role}:{exp}"
+    sig = hmac.new(_signing_key().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
     return f"{payload}:{sig}"
 
 
 def verify_session_token(token: str) -> tuple[str, str, str] | None:
     parts = token.split(":")
-    if len(parts) != 4:
-        return None
-    org_id, user_id, role, sig = parts
-    expected = hmac.new(
-        SESSION_SIGNING_KEY.encode(), f"{org_id}:{user_id}:{role}".encode(), hashlib.sha256
-    ).hexdigest()[:24]
-    if not hmac.compare_digest(sig, expected) or role not in ROLES:
-        return None
-    return org_id, user_id, role
+    if len(parts) == 5:
+        org_id, user_id, role, exp_str, sig = parts
+        payload = f"{org_id}:{user_id}:{role}:{exp_str}"
+        try:
+            exp = int(exp_str)
+        except ValueError:
+            return None
+        if exp < int(time.time()):
+            return None
+        expected = hmac.new(_signing_key().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, expected) or role not in ROLES:
+            return None
+        return org_id, user_id, role
+    if len(parts) == 4:
+        # Legacy v1.0 token format support (kept for backward compatibility in local mode only)
+        if not is_local_mode():
+            return None
+        org_id, user_id, role, sig = parts
+        expected = hmac.new(
+            _signing_key().encode(), f"{org_id}:{user_id}:{role}".encode(), hashlib.sha256
+        ).hexdigest()[:24]
+        if not hmac.compare_digest(sig, expected) or role not in ROLES:
+            return None
+        return org_id, user_id, role
+    return None
 
 
 def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     """Resolve authenticated principal with tenant scope (`org_id`)."""
     trace_id = get_trace_id(request)
+    local_mode = is_local_mode()
     token = request.headers.get("X-Session-Token")
+
     if token:
         verified = verify_session_token(token)
         if verified is None:
             raise ProblemError(
                 403,
                 "INVALID_SESSION",
-                "Invalid session token",
-                "Provided X-Session-Token could not be verified.",
+                "Invalid or expired session token",
+                "Provided X-Session-Token could not be verified or has expired.",
                 "Sign in again to obtain a valid session token.",
                 trace_id=trace_id,
             )
@@ -107,12 +147,32 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
                 can_remote_assist=mem.can_remote_assist,
                 trace_id=trace_id,
             )
+        if not local_mode:
+            raise ProblemError(
+                403,
+                "NO_MEMBERSHIP",
+                "Access denied",
+                f"User '{user_id}' has no active membership in organization '{org_id}'.",
+                "Contact organization administrator to request active membership.",
+                trace_id=trace_id,
+            )
         return Principal(
             org_id=org_id,
             user_id=user_id,
             role=token_role,
             can_export=False,
             can_remote_assist=False,
+            trace_id=trace_id,
+        )
+
+    # Server mode strictly rejects missing session token — NEVER trust client role headers!
+    if not local_mode:
+        raise ProblemError(
+            401,
+            "UNAUTHENTICATED",
+            "Authentication required",
+            "Server mode requires a verified X-Session-Token header.",
+            "Authenticate to obtain a signed session token.",
             trace_id=trace_id,
         )
 
@@ -127,9 +187,7 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
         role = mem.role
         can_export = mem.can_export
         can_remote = mem.can_remote_assist
-    elif LOCAL_OFFLINE_MODE:
-        # In local-first single-user mode allow explicit role simulation for UI/QA inspection,
-        # while honoring explicit X-Can-Export / X-Can-Remote-Assist flags.
+    else:
         req_role = request.headers.get("X-User-Role", "admin").strip().lower()
         if req_role not in ROLES:
             raise ProblemError(
@@ -152,15 +210,6 @@ def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
             can_remote_hdr.lower() in ("1", "true", "yes")
             if can_remote_hdr is not None
             else False
-        )
-    else:
-        raise ProblemError(
-            403,
-            "NO_MEMBERSHIP",
-            "Access denied",
-            f"User '{user_id}' has no active membership in organization '{org_id}'.",
-            "Contact organization administrator to request access.",
-            trace_id=trace_id,
         )
 
     return Principal(

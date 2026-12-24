@@ -1,6 +1,10 @@
-# OpenSolid Exchange & API Contract (v1.0)
+# OpenSolid Exchange & API Contract (v1.1.0)
 
-Conforms strictly to `PKG-02`, `API-02`, `API-03`, `SYNC-11`, `SYNC-12`, and `SYNC-13`.
+Conforms strictly to `PKG-02`, `API-02`, `API-03`, `REV-01`, `SYNC-11`, `SYNC-12`, and `SYNC-13`.
+
+## Authentication Modes
+- **Local mode (`OPENSOLID_LOCAL_MODE=true`)**: Single-user desktop/offline convenience mode.
+- **Server mode (`OPENSOLID_LOCAL_MODE=false`)**: Strict authentication. Forged client identity/role headers are **ignored**. Clients must call `POST /v1/auth/session` (or receive a signed token from the identity gateway) and pass a valid 5-part HMAC-SHA256 `X-Session-Token` (including expiry). Active DB `Membership` is required (`401 UNAUTHENTICATED` / `403 INVALID_SESSION` / `403 NO_MEMBERSHIP`).
 
 ## Canonical Envelope (`PKG-02`)
 ```json
@@ -23,18 +27,23 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 | --- | --- | --- | --- | --- |
 | `X26` | OpenMath → OpenSolid | `ParameterSet` | Request | `0.12 m` → proposed `120 mm`; reject leaves part unchanged |
 | `X27` | OpenSolid → OpenMath | `BodyMetrics` | Release | Pins calc to source rev; `autoFeedbackLoop=true` rejected (`409 AUTO_LOOP_FORBIDDEN`) |
-| `X32` | OpenSolid → OpenLaser | `FaceLoops` | Release | Requires planar face + fresh `confirmedContourHash`; 1 outer + N inner loops |
+| `X32` | OpenSolid → OpenLaser | `FaceLoops` | Release | Requires planar face + fresh `confirmedContourHash` matching `rev.geometry_hash`; **both** propose and accept verify `units == "mm"`, `isPlanar`, `thicknessMm`, `outerLoop`, and `innerLoops` against `confirmed_contour_data` (`422 CONTOUR_PAYLOAD_MISMATCH` on tamper/mismatch) |
 | `X33` | OpenSolid → OpenCad | `PartViews` | Binding | Lost/split face flags dependent dimensions `STALE_REF` |
-| `X34` | OpenSolid → OpenERP | `AssemblyBOM` | Request | Grouped by `(article, materialCode, partRev)`; visibility-invariant |
+| `X34` | OpenSolid → OpenERP | `AssemblyBOM` | Request | Grouped by `(article, materialCode, partRev)`; visibility-invariant; computed strictly from real DB revisions |
 
-## Core Commands (`API-02`)
+## Core Endpoints (v1.1.0 additions marked `*`)
+- `POST /v1/auth/session` `*` — issues signed 5-part `X-Session-Token` (TTL 8h) for an authorized member.
+- `GET /v1/projects`, `POST /v1/projects` `*`, `POST /v1/projects/{project_id}/artifacts` `*` — arbitrary project/part/assembly creation.
+- `GET /v1/parts/{artifact_id}/face-loops` `*` — extracts exact planar outer/inner loops, `thicknessMm`, and `units` from the real OCCT body.
+- `POST /v1/parts/{artifact_id}/rebuild` — supports `preview: true` on any revision; `preview: false` and `rebind` on `in_review`/`approved`/`published`/`archived` return `409 REVISION_IMMUTABLE`.
+- `POST /v1/assemblies/{artifact_id}/occurrences` `*`, `PATCH /v1/assemblies/{artifact_id}/occurrences/{occ_id}` `*` — add/update occurrences (immutable-revision guarded).
+- `GET /v1/assemblies/{artifact_id}/bom`, `POST /v1/assemblies/{artifact_id}/solve`, `POST /v1/assemblies/{artifact_id}/section` — strictly load `(partId, partRev)` from DB (`404 PART_NOT_FOUND` / `PART_REVISION_NOT_FOUND` on missing refs; no fallback boxes or hardcoded volumes).
 - `POST /v1/artifacts/{id}/revisions` — accepts `If-Match` & `Idempotency-Key` (`201 Created` + `rev`, or `202 Accepted` + `operationId` with `Prefer: respond-async`).
-- `GET /v1/operations/{id}` — resolves uncertain outcome; `POST /v1/operations/{id}/cancel` cancels safely.
-- `POST /v1/transfers` — creates transfer proposal (`201`, or `200 replayed` on duplicate `eventId`).
-- `POST /v1/transfers/{id}/accept` — commits choice & emits outbox event atomically.
+- `GET /v1/operations/{id}`, `POST /v1/operations/{id}/cancel` — operation tracking & cancellation.
+- `POST /v1/transfers`, `POST /v1/transfers/{id}/accept`, `POST /v1/transfers/{id}/reject` — transactional transfer lifecycle.
 
 ## `SYNC-12` Verification Order
-1. Authenticate & authorize caller role/scope (`403 FORBIDDEN`) **first**.
+1. Authenticate & authorize caller role/scope (`401`/`403`) **first**.
 2. Lookup `(org_id, scope, Idempotency-Key)` against canonical SHA-256 semantic fingerprint: exact match → replay; mismatch → `409 OP_MISMATCH`; legacy null fingerprint → `409 OP_UNVERIFIED`.
 3. Only for **new** operations, verify `If-Match` base revision (`412 PRECONDITION_FAILED` records 3-way conflict).
 

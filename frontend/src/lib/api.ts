@@ -1,10 +1,25 @@
-import type { ArtifactData, AuditItem, BomLine, ProblemJson, TransferItem } from './types';
+import type {
+  ArtifactData,
+  AuditItem,
+  BomLine,
+  FaceLoopsData,
+  OccurrenceItem,
+  ProblemJson,
+  ProjectItem,
+  SketchCircle,
+  SketchDoc,
+  SketchLine,
+  SketchPoint,
+  SketchProfile,
+  TransferItem,
+} from './types';
 
 export interface ApiAuth {
   orgId: string;
   userId: string;
   role: string;
   canExport?: boolean;
+  sessionToken?: string;
 }
 
 export class ApiProblemError extends Error {
@@ -15,9 +30,19 @@ export class ApiProblemError extends Error {
   }
 }
 
-const API_BASE = '';
+const API_BASE =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')
+    ? 'http://127.0.0.1:8000'
+    : '';
 
 function authHeaders(auth: ApiAuth, extra?: Record<string, string>): Record<string, string> {
+  if (auth.sessionToken) {
+    return {
+      'X-Session-Token': auth.sessionToken,
+      ...extra,
+    };
+  }
   return {
     'X-Org-Id': auth.orgId,
     'X-User-Id': auth.userId,
@@ -56,6 +81,30 @@ async function reqJson<T>(path: string, auth: ApiAuth, init?: RequestInit): Prom
 }
 
 export const api = {
+  listProjects: (auth: ApiAuth) => reqJson<ProjectItem[]>('/v1/projects', auth),
+
+  createProject: (auth: ApiAuth, payload: { name: string; defaultUnit?: string; projectId?: string }) =>
+    reqJson<ProjectItem>('/v1/projects', auth, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createArtifact: (
+    auth: ApiAuth,
+    projectId: string,
+    payload: {
+      kind: 'part' | 'assembly';
+      title: string;
+      article?: string;
+      materialCode?: string;
+      snapshot?: unknown;
+    },
+  ) =>
+    reqJson<ArtifactData>(`/v1/projects/${projectId}/artifacts`, auth, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   seedDemo: (auth: ApiAuth, empty = false, projectId?: string) =>
     reqJson<{ projectId: string; empty: boolean; artifacts: string[] }>(
       '/v1/projects/seed-demo',
@@ -72,10 +121,16 @@ export const api = {
       auth,
     ),
 
-  rebuildPart: (auth: ApiAuth, artifactId: string, features: unknown[], preview = false) =>
+  rebuildPart: (
+    auth: ApiAuth,
+    artifactId: string,
+    features: unknown[],
+    preview = false,
+    sketches?: Record<string, SketchDoc>,
+  ) =>
     reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebuild`, auth, {
       method: 'POST',
-      body: JSON.stringify({ features, preview }),
+      body: JSON.stringify({ features, preview, ...(sketches ? { sketches } : {}) }),
     }),
 
   rebindPart: (auth: ApiAuth, artifactId: string, featureId: string, newFaceRef: unknown) =>
@@ -84,13 +139,21 @@ export const api = {
       body: JSON.stringify({ featureId, newFaceRef }),
     }),
 
+  getFaceLoops: (auth: ApiAuth, artifactId: string, faceRef?: string | null, rev?: number) => {
+    const qs = new URLSearchParams();
+    if (faceRef) qs.set('face_ref', faceRef);
+    if (rev) qs.set('rev', String(rev));
+    const q = qs.toString();
+    return reqJson<FaceLoopsData>(`/v1/parts/${artifactId}/face-loops${q ? `?${q}` : ''}`, auth);
+  },
+
   confirmContour: (auth: ApiAuth, artifactId: string, faceRef?: unknown) =>
     reqJson<{
       artifactId: string;
       rev: number;
       geometryHash: string;
       confirmedFaceRef: string;
-      loops: { loopCount: number; thicknessMm: number };
+      loops: FaceLoopsData;
     }>(`/v1/parts/${artifactId}/confirm-contour`, auth, {
       method: 'POST',
       body: JSON.stringify(faceRef ? { faceRef } : {}),
@@ -113,10 +176,22 @@ export const api = {
     }),
 
   getBom: (auth: ApiAuth, asmId: string) =>
-    reqJson<{ lines: BomLine[]; totalInstances: number; visibilityAffectsBom: boolean }>(
+    reqJson<{ lines: BomLine[]; totalInstances: number; visibilityAffectsBom: boolean; volumesVerifiedFromBodies?: boolean }>(
       `/v1/assemblies/${asmId}/bom`,
       auth,
     ),
+
+  addOccurrence: (auth: ApiAuth, asmId: string, payload: { partId: string; partRev: number; transform?: unknown }) =>
+    reqJson<OccurrenceItem>(`/v1/assemblies/${asmId}/occurrences`, auth, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateOccurrence: (auth: ApiAuth, asmId: string, occId: string, payload: Record<string, unknown>) =>
+    reqJson<OccurrenceItem>(`/v1/assemblies/${asmId}/occurrences/${occId}`, auth, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 
   getSection: (auth: ApiAuth, asmId: string, planeOrigin: number[], planeNormal: number[]) =>
     reqJson<{
@@ -125,6 +200,7 @@ export const api = {
       totalSegments: number;
       totalAreaMm2: number;
       elapsedMs: number;
+      sections: { occurrenceId: string; partId: string; segmentCount: number }[];
     }>(`/v1/assemblies/${asmId}/section`, auth, {
       method: 'POST',
       body: JSON.stringify({ planeOrigin, planeNormal }),
@@ -138,8 +214,10 @@ export const api = {
       conflictingConstraintIds: string[];
       redundantConstraintIds: string[];
       message: string;
-      points: Record<string, { id: string; x: number; y: number; fixed: boolean }>;
-      lines: Record<string, { id: string; p1: string; p2: string }>;
+      points: Record<string, SketchPoint>;
+      lines: Record<string, SketchLine>;
+      circles: Record<string, SketchCircle>;
+      profiles: SketchProfile[];
     }>('/v1/sketches/solve', auth, {
       method: 'POST',
       body: JSON.stringify(payload),

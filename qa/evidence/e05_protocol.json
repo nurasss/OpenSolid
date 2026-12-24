@@ -1,7 +1,8 @@
 {
   "scenario": "E05",
+  "version": "1.1.0",
   "participants": {
-    "OpenSolid": "1.0.0",
+    "OpenSolid": "1.1.0",
     "OpenMath": "stub-1.0",
     "OpenCad": "stub-1.0",
     "OpenLaser": "stub-1.0"
@@ -13,7 +14,7 @@
     "X32 release blocked before contour confirmation (409 CONTOUR_UNCONFIRMED)",
     "Top face split -> dependent chamfer AMBIGUOUS_REF, releaseBlocked=true",
     "Explicit user rebind -> rebuilt cleanly",
-    "Contour confirmed -> X32 FaceLoops accepted"
+    "Contour confirmed -> X32 FaceLoops verified against exact body geometry & accepted"
   ],
-  "discrepancies": "None on OpenSolid side; sibling app integration tests marked separate pending live sibling apps."
+  "discrepancies": "None on OpenSolid side; live sibling apps (OpenMath/OpenCad/OpenLaser/OpenERP) are NOT connected in this standalone environment."
 }

@@ -25,8 +25,8 @@
   --err: #a4161a;
   --err-bg: #fde8e8;
 
-  --font-sans: 'Inter', 'Noto Sans', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-sans: 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'DejaVu Sans Mono', 'Liberation Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
   --radius-sm: 4px;
   --radius-md: 6px;

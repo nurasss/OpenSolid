@@ -15,11 +15,16 @@ from app.services.seed_service import seed_demo_project
 
 
 @pytest.fixture()
-def client_ctx(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
+def client_ctx(tmp_path: Path, monkeypatch) -> Iterator[tuple[TestClient, Path]]:
     db_file = tmp_path / "test_opensolid.db"
+    monkeypatch.setenv("OPENSOLID_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENSOLID_AUTO_SEED", "false")
+    monkeypatch.setenv("OPENSOLID_LOCAL_MODE", "true")
     configure_database(f"sqlite:///{db_file}")
+    from app import main as app_main
     from app.db import session as db_sess
 
+    app_main._PART_CACHES.clear()
     Base.metadata.create_all(bind=db_sess.engine)
     rate_limiter.reset()
     with db_sess.SessionLocal() as db:

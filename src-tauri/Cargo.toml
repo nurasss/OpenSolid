@@ -1,14 +1,8 @@
 [package]
 name = "opensolid-desktop"
-version = "1.0.0"
-description = "OpenSolid Desktop Local-First Store & Tauri v2 Shell (SYNC-11, OPS-11)"
+version = "1.1.0"
+description = "OpenSolid v1.1 Desktop App (Tauri v2 shell + atomic local-first outbox store)"
 edition = "2021"
-
-# Zero external crates required for the atomic local_store unit tests;
-# enable `tauri` feature in CI desktop builds (Windows 11 x64, Ubuntu 24.04 x64, macOS arm64).
-[features]
-default = []
-tauri-shell = []
 
 [lib]
 name = "opensolid_local_store"
@@ -17,3 +11,11 @@ path = "src/local_store.rs"
 [[bin]]
 name = "opensolid-desktop"
 path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -65,6 +65,88 @@ export interface PartMetrics {
   faces: FaceSummary[];
 }
 
+export interface ProjectItem {
+  projectId: string;
+  orgId: string;
+  name: string;
+  defaultUnit: string;
+  schemaVersion: string;
+  ownerId: string;
+  description: string;
+}
+
+export interface FaceLoopsData {
+  artifactId?: string;
+  rev?: number;
+  faceRef: TopoRef;
+  isPlanar: boolean;
+  loopCount: number;
+  outerLoop: { x: number; y: number }[];
+  innerLoops: { x: number; y: number }[][];
+  thicknessMm: number;
+  units: string;
+  geometryHash?: string | null;
+}
+
+export interface SketchPoint {
+  id: string;
+  x: number;
+  y: number;
+  fixed: boolean;
+}
+
+export interface SketchLine {
+  id: string;
+  p1: string;
+  p2: string;
+}
+
+export interface SketchCircle {
+  id: string;
+  center: string;
+  radius: number;
+}
+
+export interface SketchConstraintItem {
+  id: string;
+  kind:
+    | 'fixed'
+    | 'coincident'
+    | 'horizontal'
+    | 'vertical'
+    | 'perpendicular'
+    | 'parallel'
+    | 'distance'
+    | 'length'
+    | 'radius'
+    | 'diameter'
+    | 'equal_length'
+    | 'angle';
+  entityIds: string[];
+  value?: number | null;
+  unit: string;
+}
+
+export interface SketchProfile {
+  kind: 'polygon' | 'circle' | 'rect';
+  id?: string;
+  vertices?: [number, number][];
+  center?: [number, number];
+  radius?: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface SketchDoc {
+  id: string;
+  points: Record<string, SketchPoint>;
+  lines: Record<string, SketchLine>;
+  circles: Record<string, SketchCircle>;
+  constraints: SketchConstraintItem[];
+}
+
 export interface ArtifactData {
   artifactId: string;
   projectId: string;
@@ -73,6 +155,7 @@ export interface ArtifactData {
   article: string;
   materialCode: string;
   currentRev: number;
+  rev?: number;
   status: string;
   isStale: boolean;
   staleReason?: string | null;
@@ -80,6 +163,7 @@ export interface ArtifactData {
   derivedFrom?: string | null;
   confirmedContourHash?: string | null;
   confirmedContourFaceRef?: string | null;
+  confirmedContourData?: FaceLoopsData | null;
   geometryHash?: string | null;
   releaseBlocked?: boolean;
   decisionSignature?: string | null;
@@ -87,9 +171,9 @@ export interface ArtifactData {
     features?: FeatureItem[];
     occurrences?: OccurrenceItem[];
     mates?: Record<string, unknown>[];
-    sketches?: Record<string, unknown>;
+    sketches?: Record<string, SketchDoc>;
   };
-  metrics: PartMetrics & { partVolumes?: Record<string, number> };
+  metrics: PartMetrics;
   mesh?: MeshPayload;
   rebuild?: {
     ok: boolean;

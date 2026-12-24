@@ -4,32 +4,37 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== [1/8] Python lint (ruff) & typecheck (mypy) ==="
+echo "=== [1/9] Python lint (ruff) & typecheck (mypy) ==="
 .venv/bin/ruff check backend/app
 PYTHONPATH=backend .venv/bin/mypy --config-file backend/pyproject.toml backend/app
 
-echo "=== [2/8] Backend pytest suite (CAD, X26-X34, E05, REV/SYNC, SEC, PKG/QA-12, migrations) ==="
+echo "=== [2/9] Alembic migrations (from backend/) & Backend pytest suite ==="
+(cd backend && PYTHONPATH=. ../.venv/bin/alembic -c alembic.ini upgrade head)
 PYTHONPATH=backend .venv/bin/pytest backend/tests/ -q --tb=short
 
-echo "=== [3/8] Frontend typecheck, Vitest & Vite build ==="
+echo "=== [3/9] Verbatim 5 review acceptance tests (separate pytest process) ==="
+PYTHONPATH=backend .venv/bin/pytest backend/tests_acceptance/test_opensolid_acceptance.py -q --tb=short
+
+echo "=== [4/9] Frontend typecheck, Vitest & Vite build ==="
 (cd frontend && npx tsc --noEmit && npm run test && npm run build)
 
-echo "=== [4/8] Rust local_store atomic transaction tests ==="
-(cd src-tauri && cargo test --quiet)
+echo "=== [5/9] Rust local_store tests & Tauri v2 desktop release binary ==="
+(cd src-tauri && cargo test --lib --quiet && cargo build --release --quiet)
 
-echo "=== [5/8] OPS-12 backup & independent restore drill ==="
+echo "=== [6/9] OPS-12 backup & independent restore drill ==="
 bash ops/backup.sh
 bash ops/restore_verify.sh
 
-echo "=== [6/8] PERF-01/02/03 benchmarks ==="
+echo "=== [7/9] PERF-01/02/03 honest benchmarks (real HTTP ack + uncached + incremental) ==="
 .venv/bin/python benchmarks/run_benchmarks.py
 
-echo "=== [7/8] Playwright UI-04 E2E acceptance (RU/KK/EN, 200% zoom, keyboard) ==="
+echo "=== [8/9] Strict Offline Playwright UI-04 E2E acceptance ==="
 .venv/bin/python e2e/test_ui_acceptance.py
 
-echo "=== [8/8] QA evidence pack, SPDX SBOM, SHA256SUMS & Ed25519 signature ==="
+echo "=== [9/9] QA evidence pack, SPDX SBOM, SHA256SUMS, Ed25519 sign & independent verify ==="
 .venv/bin/python scripts/generate_qa_evidence.py
 .venv/bin/python scripts/generate_sbom.py
 .venv/bin/python scripts/sign_release.py
+.venv/bin/python scripts/verify_release.py
 
-echo "=== ALL OPENSOLID CI-01 CHECKS PASSED ==="
+echo "=== ALL OPENSOLID v1.1.0 CI-01 CHECKS PASSED ==="

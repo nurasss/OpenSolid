@@ -10,7 +10,9 @@ import {
   History,
   Layers,
   Lock,
+  Plus,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import type { Dict, Locale } from '../i18n';
 import { formatDateAlmaty, formatLocaleNumber } from '../i18n';
@@ -25,12 +27,15 @@ import type {
 
 export type InspectorTab = 'props' | 'bom' | 'routes' | 'revs' | 'audit';
 
+const IMMUTABLE_STATUSES = new Set(['in_review', 'approved', 'published', 'archived']);
+
 interface InspectorPanelProps {
   tab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
   dict: Dict;
   locale: Locale;
   artifact: ArtifactData | null;
+  allParts: ArtifactData[];
   selectedFeature: FeatureItem | null;
   selectedFaceRef: string | null;
   occurrences: OccurrenceItem[];
@@ -40,11 +45,16 @@ interface InspectorPanelProps {
   revisions: { rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[];
   conflicts: { conflictId: string; artifactId: string; baseRev: number; serverRev: number; status: string }[];
   onUpdateFeatureHeight: (featureId: string, heightMm: number) => void;
+  onPreviewFeatureHeight: (featureId: string, heightMm: number) => void;
+  onAddFeature: (feat: FeatureItem) => void;
+  onDeleteFeature: (featureId: string) => void;
+  onForkDraftRevision: () => void;
   onSplitFace: () => void;
   onConfirmContour: () => void;
   onOpenRebind: () => void;
   onExportFormat: (fmt: 'step' | 'stl' | 'dxf') => void;
   onToggleOccVisibility: (occId: string) => void;
+  onAddOccurrence: (partId: string, partRev: number) => void;
   onTriggerRoute: (routeId: 'X26' | 'X27' | 'X32' | 'X33' | 'X34') => void;
   onAcceptTransfer: (transferId: string) => void;
   onTransitionStatus: (targetStatus: string, reason?: string) => void;
@@ -60,6 +70,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
     dict,
     locale,
     artifact,
+    allParts,
     selectedFeature,
     selectedFaceRef,
     occurrences,
@@ -69,14 +80,74 @@ export function InspectorPanel(props: InspectorPanelProps) {
     revisions,
     conflicts,
   } = props;
+
   const [heightInput, setHeightInput] = useState('12');
   const [rejectReason, setRejectReason] = useState('');
 
+  // Arbitrary feature builder state
+  const [newKind, setNewKind] = useState<'extrude' | 'cut' | 'fillet' | 'chamfer'>('cut');
+  const [newProfKind, setNewProfKind] = useState<'rect' | 'circle'>('rect');
+  const [newX, setNewX] = useState('40');
+  const [newY, setNewY] = useState('20');
+  const [newW, setNewW] = useState('10');
+  const [newH, setNewH] = useState('10');
+  const [newR, setNewR] = useState('5');
+  const [newDist, setNewDist] = useState('10');
+  const [newThrough, setNewThrough] = useState(true);
+
+  // Add occurrence state
+  const [occPartId, setOccPartId] = useState('');
+  const [occPartRev, setOccPartRev] = useState('1');
+
   const faceInfo = artifact?.metrics?.faces?.find((f) => f.topoRef.canonical === selectedFaceRef);
   const contourValid =
+    !artifact?.isStale &&
     !!artifact?.confirmedContourHash &&
     artifact.confirmedContourHash === artifact.geometryHash &&
     !artifact.releaseBlocked;
+  const isImmutable = !!artifact && IMMUTABLE_STATUSES.has(artifact.status);
+
+  const handleAddFeatureClick = () => {
+    const feats = artifact?.snapshot?.features || [];
+    const parentIds = feats.length > 0 ? [feats[feats.length - 1].featureId] : [];
+    const fid = `f_${newKind}_${feats.length + 1}`;
+    const dist = Number(newDist.replace(',', '.')) || 10;
+    let parameters: Record<string, unknown> = {};
+    if (newKind === 'extrude' || newKind === 'cut') {
+      const profile =
+        newProfKind === 'circle'
+          ? { kind: 'circle', center: [Number(newX) || 0, Number(newY) || 0], radius: Number(newR) || 5 }
+          : {
+              kind: 'rect',
+              x: Number(newX) || 0,
+              y: Number(newY) || 0,
+              width: Number(newW) || 10,
+              height: Number(newH) || 10,
+            };
+      parameters =
+        newKind === 'extrude'
+          ? { profile, distance: dist }
+          : { profile, throughAll: newThrough, ...(newThrough ? {} : { depth: dist }) };
+    } else if (newKind === 'fillet') {
+      parameters = { radius: Math.max(0.5, Number(newR) || 1) };
+    } else if (newKind === 'chamfer') {
+      const f = artifact?.metrics?.faces?.find((x) => x.topoRef.canonical === selectedFaceRef);
+      parameters = {
+        distance: Math.max(0.5, dist),
+        targetFaceRef: f?.topoRef ?? { featureId: 'f_base', localKey: 'top', entityType: 'face' },
+      };
+    }
+    props.onAddFeature({
+      featureId: fid,
+      kind: newKind,
+      parentIds,
+      sketchId: null,
+      parameters,
+      unit: 'mm',
+      resultBodyId: null,
+      state: 'VALID',
+    });
+  };
 
   return (
     <aside className="os-pane os-pane-right" aria-label="Properties and diagnostics inspector">
@@ -106,6 +177,17 @@ export function InspectorPanel(props: InspectorPanelProps) {
       <div className="os-pane-scroll" role="tabpanel" aria-labelledby={`tab-${tab}`}>
         {tab === 'props' && (
           <>
+            {isImmutable && (
+              <div className="os-section" style={{ borderColor: 'var(--warn)', background: 'var(--warn-bg)' }}>
+                <div className="os-section-title" style={{ color: 'var(--warn)' }}>
+                  <span className="os-row"><Lock size={13} /> Immutable rev {artifact?.rev ?? artifact?.currentRev} ({artifact?.status})</span>
+                </div>
+                <button className="btn btn-primary btn-sm" onClick={props.onForkDraftRevision}>
+                  + New Draft Revision
+                </button>
+              </div>
+            )}
+
             {artifact?.releaseBlocked && (
               <div className="os-section" style={{ borderColor: 'var(--err)', background: 'var(--err-bg)' }}>
                 <div className="os-section-title" style={{ color: 'var(--err)' }}>
@@ -130,7 +212,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <span className="os-kv-key">artifactId</span>
                 <span className="os-mono">{artifact?.artifactId ?? '—'}</span>
                 <span className="os-kv-key">{dict.bomRev}</span>
-                <span className="os-mono">rev {artifact?.currentRev ?? '—'} ({artifact?.status ?? '—'})</span>
+                <span className="os-mono">rev {artifact?.rev ?? artifact?.currentRev ?? '—'} ({artifact?.status ?? '—'})</span>
                 <span className="os-kv-key">{dict.labelVolume}</span>
                 <span className="os-mono">
                   {formatLocaleNumber(artifact?.metrics?.volumeMm3 ?? 0, locale, 1)} mm³
@@ -142,15 +224,31 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <span className="os-kv-key">{dict.labelSolids}</span>
                 <span className="os-mono">{artifact?.metrics?.solidCount ?? 0}</span>
               </div>
+              {artifact?.confirmedContourData && (
+                <div style={{ marginTop: 6, fontSize: 10, color: 'var(--ok)' }}>
+                  Verified: {artifact.confirmedContourData.thicknessMm} mm • {artifact.confirmedContourData.loopCount} loops ({artifact.confirmedContourData.units})
+                </div>
+              )}
             </div>
 
             {selectedFeature && (
               <div className="os-section">
                 <div className="os-section-title">
                   <span>Feature (TZ Schema)</span>
-                  <span className={`badge ${selectedFeature.state === 'VALID' ? 'badge-ok' : 'badge-err'}`}>
-                    {selectedFeature.state}
-                  </span>
+                  <div className="os-row">
+                    <span className={`badge ${selectedFeature.state === 'VALID' ? 'badge-ok' : 'badge-err'}`}>
+                      {selectedFeature.state}
+                    </span>
+                    <button
+                      className="btn btn-sm"
+                      style={{ padding: '1px 4px' }}
+                      disabled={isImmutable}
+                      aria-label={`Delete feature ${selectedFeature.featureId}`}
+                      onClick={() => props.onDeleteFeature(selectedFeature.featureId)}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </div>
                 </div>
                 <div className="os-kv-grid">
                   <span className="os-kv-key">featureId</span>
@@ -173,23 +271,78 @@ export function InspectorPanel(props: InspectorPanelProps) {
                     <input
                       id="feat-height-inp"
                       className="input input-mono"
-                      style={{ width: 68 }}
+                      style={{ width: 64 }}
                       value={heightInput}
                       onChange={(e) => setHeightInput(e.target.value)}
                     />
                     <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const val = Number(heightInput.replace(',', '.'));
+                        if (Number.isFinite(val) && val > 0) props.onPreviewFeatureHeight(selectedFeature.featureId, val);
+                      }}
+                    >
+                      Preview
+                    </button>
+                    <button
                       className="btn btn-primary btn-sm"
                       onClick={() => {
                         const val = Number(heightInput.replace(',', '.'));
-                        if (Number.isFinite(val) && val > 0) {
-                          props.onUpdateFeatureHeight(selectedFeature.featureId, val);
-                        }
+                        if (Number.isFinite(val) && val > 0) props.onUpdateFeatureHeight(selectedFeature.featureId, val);
                       }}
                     >
                       {dict.btnRebuild}
                     </button>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Arbitrary 3D Feature Builder */}
+            {artifact?.kind === 'part' && (
+              <div className="os-section">
+                <div className="os-section-title"><span>+ Add 3D Feature</span></div>
+                <div className="os-row" style={{ marginBottom: 4 }}>
+                  <select className="select" value={newKind} onChange={(e) => setNewKind(e.target.value as 'extrude' | 'cut' | 'fillet' | 'chamfer')} aria-label="New feature kind">
+                    <option value="extrude">extrude</option>
+                    <option value="cut">cut</option>
+                    <option value="fillet">fillet</option>
+                    <option value="chamfer">chamfer</option>
+                  </select>
+                  {(newKind === 'extrude' || newKind === 'cut') && (
+                    <select className="select" value={newProfKind} onChange={(e) => setNewProfKind(e.target.value as 'rect' | 'circle')} aria-label="Profile shape">
+                      <option value="rect">rect</option>
+                      <option value="circle">circle</option>
+                    </select>
+                  )}
+                </div>
+                {(newKind === 'extrude' || newKind === 'cut') && (
+                  <div className="os-row" style={{ marginBottom: 4 }}>
+                    <input className="input input-mono" style={{ width: 44 }} value={newX} onChange={(e) => setNewX(e.target.value)} placeholder="X" aria-label="Profile X" />
+                    <input className="input input-mono" style={{ width: 44 }} value={newY} onChange={(e) => setNewY(e.target.value)} placeholder="Y" aria-label="Profile Y" />
+                    {newProfKind === 'rect' ? (
+                      <>
+                        <input className="input input-mono" style={{ width: 44 }} value={newW} onChange={(e) => setNewW(e.target.value)} placeholder="W" aria-label="Profile W" />
+                        <input className="input input-mono" style={{ width: 44 }} value={newH} onChange={(e) => setNewH(e.target.value)} placeholder="H" aria-label="Profile H" />
+                      </>
+                    ) : (
+                      <input className="input input-mono" style={{ width: 52 }} value={newR} onChange={(e) => setNewR(e.target.value)} placeholder="R" aria-label="Profile radius" />
+                    )}
+                  </div>
+                )}
+                <div className="os-row">
+                  {newKind === 'fillet' ? (
+                    <input className="input input-mono" style={{ width: 54 }} value={newR} onChange={(e) => setNewR(e.target.value)} placeholder="R mm" aria-label="Fillet radius" />
+                  ) : (
+                    <input className="input input-mono" style={{ width: 54 }} value={newDist} onChange={(e) => setNewDist(e.target.value)} placeholder="mm" aria-label="Feature distance" />
+                  )}
+                  {newKind === 'cut' && (
+                    <label style={{ fontSize: 11 }}><input type="checkbox" checked={newThrough} onChange={(e) => setNewThrough(e.target.checked)} /> Through</label>
+                  )}
+                  <button className="btn btn-primary btn-sm" disabled={isImmutable} onClick={handleAddFeatureClick}>
+                    <Plus size={12} /> Add
+                  </button>
+                </div>
               </div>
             )}
 
@@ -216,7 +369,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <button className="btn btn-primary btn-sm" onClick={props.onConfirmContour}>
                   <CheckCircle2 size={12} /> {dict.btnConfirmContour}
                 </button>
-                <button className="btn btn-sm" onClick={props.onSplitFace}>
+                <button className="btn btn-sm" disabled={isImmutable} onClick={props.onSplitFace}>
                   {dict.btnSplitFace}
                 </button>
               </div>
@@ -269,11 +422,29 @@ export function InspectorPanel(props: InspectorPanelProps) {
             </table>
 
             <div style={{ marginTop: 10 }}>
+              <div className="os-section-title">+ Add Occurrence</div>
+              <div className="os-row" style={{ marginBottom: 6 }}>
+                <select className="select" value={occPartId || allParts[0]?.artifactId || ''} onChange={(e) => setOccPartId(e.target.value)} aria-label="Part to add">
+                  {allParts.map((p) => (
+                    <option key={p.artifactId} value={p.artifactId}>{p.artifactId} (r{p.currentRev})</option>
+                  ))}
+                </select>
+                <input className="input input-mono" style={{ width: 42 }} value={occPartRev} onChange={(e) => setOccPartRev(e.target.value)} aria-label="Part revision" />
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    const pid = occPartId || allParts[0]?.artifactId;
+                    if (pid) props.onAddOccurrence(pid, Math.max(1, Number(occPartRev) || 1));
+                  }}
+                >
+                  <Plus size={11} /> Add
+                </button>
+              </div>
               <div className="os-section-title">{dict.treeOccurrences}</div>
               {occurrences.map((o) => (
                 <div key={o.occurrenceId} className="os-row" style={{ justifyContent: 'space-between', padding: '3px 0' }}>
                   <span className="os-mono" style={{ fontSize: 11 }}>
-                    {o.occurrenceId} (r{o.partRev})
+                    {o.occurrenceId}: {o.partId}@r{o.partRev}
                   </span>
                   <button className="btn btn-sm" onClick={() => props.onToggleOccVisibility(o.occurrenceId)}>
                     {o.visible ? 'Hide' : 'Show'}
@@ -348,7 +519,10 @@ export function InspectorPanel(props: InspectorPanelProps) {
               </div>
             </div>
             <div className="os-section">
-              <div className="os-section-title">Revisions</div>
+              <div className="os-section-title">
+                <span>Revisions</span>
+                <button className="btn btn-sm" onClick={props.onForkDraftRevision}>+ Draft Rev</button>
+              </div>
               {revisions.map((r) => (
                 <div key={r.rev} className="os-row" style={{ justifyContent: 'space-between', padding: '3px 0' }}>
                   <span className="os-mono">rev {r.rev} — {r.status}</span>

@@ -19,12 +19,16 @@ from app.cad.sandbox_parser import SandboxError, validate_zip_limits
 from app.core.errors import ProblemError
 from app.db.models import Artifact, Project, Revision, Transfer
 
-DATA_ROOT = Path(os.environ.get("OPENSOLID_DATA_DIR", "/home/antigravity/OpenSolid/data"))
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
+def get_data_root() -> Path:
+    return Path(os.environ.get("OPENSOLID_DATA_DIR", str(_REPO_ROOT / "data")))
+
+
 def _org_blob_dir(org_id: str, base_dir: Path | None = None) -> Path:
-    root = base_dir or DATA_ROOT
+    root = base_dir or get_data_root()
     safe_org = "".join(c for c in org_id if c.isalnum() or c in ("-", "_")) or "org_default"
     d = root / "blobs" / safe_org
     d.mkdir(parents=True, exist_ok=True)

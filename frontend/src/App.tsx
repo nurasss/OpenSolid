@@ -8,6 +8,7 @@ import {
   FolderPlus,
   Layers,
   Play,
+  Plus,
   Save,
   Scissors,
   Wifi,
@@ -21,6 +22,9 @@ import type {
   FeatureItem,
   OccurrenceItem,
   OutboxEntry,
+  ProjectItem,
+  SketchDoc,
+  SketchProfile,
   TopoRef,
   TransferItem,
 } from './lib/types';
@@ -32,12 +36,21 @@ import { Viewport3D } from './components/Viewport3D';
 type Mode = 'solid' | 'sketch' | 'assembly' | 'section';
 
 const OUTBOX_KEY = 'opensolid_offline_outbox_v1';
+const OFFLINE_KEY = 'opensolid_offline_mode_v1';
 
 function loadOutbox(): OutboxEntry[] {
   try {
     return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]') as OutboxEntry[];
   } catch {
     return [];
+  }
+}
+
+function loadOffline(): boolean {
+  try {
+    return localStorage.getItem(OFFLINE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -59,11 +72,14 @@ export function App() {
   const [mode, setMode] = useState<Mode>('solid');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('props');
 
-  const [projectId, setProjectId] = useState<string>('proj_opensolid_demo');
-  const [emptyMode, setEmptyMode] = useState<boolean>(false);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [projectId, setProjectId] = useState<string>('');
+  const [artifacts, setArtifacts] = useState<ArtifactData[]>([]);
+  const [activePartId, setActivePartId] = useState<string>('');
+  const [activeAsmId, setActiveAsmId] = useState<string>('');
   const [part, setPart] = useState<ArtifactData | null>(null);
   const [asm, setAsm] = useState<ArtifactData | null>(null);
-  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>('f_base');
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [selectedFaceRef, setSelectedFaceRef] = useState<string | null>(null);
   const [occurrences, setOccurrences] = useState<OccurrenceItem[]>([]);
   const [bomLines, setBomLines] = useState<BomLine[]>([]);
@@ -71,15 +87,17 @@ export function App() {
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
   const [revisions, setRevisions] = useState<{ rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[]>([]);
   const [conflicts, setConflicts] = useState<{ conflictId: string; artifactId: string; baseRev: number; serverRev: number; status: string }[]>([]);
-  const [sectionSummary, setSectionSummary] = useState<{ cutOccurrenceCount: number; elapsedMs: number; totalAreaMm2: number } | null>(null);
+  const [sectionSummary, setSectionSummary] = useState<{ cutOccurrenceCount: number; elapsedMs: number; totalAreaMm2: number; sections?: { occurrenceId: string }[] } | null>(null);
   const [sectionZ, setSectionZ] = useState<number>(5);
 
+  const [newProjectName, setNewProjectName] = useState<string>('');
+  const [newPartTitle, setNewPartTitle] = useState<string>('');
   const [cmdInput, setCmdInput] = useState<string>('');
   const [lastMsg, setLastMsg] = useState<string>('');
   const [errorBanner, setErrorBanner] = useState<{ cause: string; safety: string; next: string } | null>(null);
   const [rebindOpen, setRebindOpen] = useState<boolean>(false);
 
-  const [offline, setOffline] = useState<boolean>(false);
+  const [offline, setOffline] = useState<boolean>(loadOffline);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(loadOutbox);
   const [saveLabel, setSaveLabel] = useState<string>('');
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
@@ -90,14 +108,22 @@ export function App() {
     [role],
   );
 
-  // Persist offline outbox across restarts (TZ p. 9)
+  // Persist offline outbox and offline toggle across restarts (TZ p. 9)
   useEffect(() => {
     try {
       localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
     } catch {
-      // ignore storage quota in private mode
+      // ignore storage quota
     }
   }, [outbox]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_KEY, offline ? 'true' : 'false');
+    } catch {
+      // ignore storage quota
+    }
+  }, [offline]);
 
   // Live Asia/Almaty clock tick
   useEffect(() => {
@@ -105,7 +131,7 @@ export function App() {
     return () => clearInterval(t);
   }, []);
 
-  // Autosave indicator interval (<= 30s per OPS-11)
+  // Autosave indicator (<= 30s per OPS-11)
   useEffect(() => {
     const t = setInterval(() => {
       if (part) {
@@ -136,42 +162,99 @@ export function App() {
     }
   }, []);
 
-  const refreshAll = useCallback(async (pid = projectId) => {
-    try {
-      setErrorBanner(null);
-      await api.seedDemo(auth, false, pid);
-      const [pData, aData, bData, tData, rData, cData] = await Promise.all([
-        api.getArtifact(auth, 'part_plate_01'),
-        api.getArtifact(auth, 'asm_plates_01'),
-        api.getBom(auth, 'asm_plates_01'),
-        api.listTransfers(auth),
-        api.listRevisions(auth, 'part_plate_01'),
-        api.listConflicts(auth),
-      ]);
-      setPart(pData);
-      setAsm(aData);
-      setOccurrences(aData.snapshot.occurrences || []);
-      setBomLines(bData.lines);
-      setTransfers(tData);
-      setRevisions(rData);
-      setConflicts(cData);
-      setEmptyMode(false);
-      if (pData.metrics?.faces?.length) {
-        const top = pData.metrics.faces.find((f) => f.isPlanar && f.normal[2] > 0.99);
-        setSelectedFaceRef((prev) => prev ?? (top ? top.topoRef.canonical : pData.metrics.faces[0].topoRef.canonical));
+  const refreshProjectState = useCallback(
+    async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
+      try {
+        setErrorBanner(null);
+        let projList = await api.listProjects(auth);
+        if (projList.length === 0) {
+          await api.seedDemo(auth, false);
+          projList = await api.listProjects(auth);
+        }
+        setProjects(projList);
+
+        const pid = targetProjectId && projList.some((p) => p.projectId === targetProjectId)
+          ? targetProjectId
+          : (projectId && projList.some((p) => p.projectId === projectId) ? projectId : projList[0].projectId);
+        setProjectId(pid);
+
+        const artList = await api.listArtifacts(auth, pid);
+        setArtifacts(artList);
+
+        const parts = artList.filter((a) => a.kind === 'part');
+        const asms = artList.filter((a) => a.kind === 'assembly');
+
+        const selPartId = preferPartId && parts.some((p) => p.artifactId === preferPartId)
+          ? preferPartId
+          : (activePartId && parts.some((p) => p.artifactId === activePartId) ? activePartId : (parts[0]?.artifactId || ''));
+        const selAsmId = preferAsmId && asms.some((a) => a.artifactId === preferAsmId)
+          ? preferAsmId
+          : (activeAsmId && asms.some((a) => a.artifactId === activeAsmId) ? activeAsmId : (asms[0]?.artifactId || ''));
+
+        setActivePartId(selPartId);
+        setActiveAsmId(selAsmId);
+
+        if (selPartId) {
+          const [pData, rData] = await Promise.all([
+            api.getArtifact(auth, selPartId),
+            api.listRevisions(auth, selPartId),
+          ]);
+          setPart(pData);
+          setRevisions(rData);
+          const feats = pData.snapshot?.features || [];
+          setSelectedFeatureId((prev) => (prev && feats.some((f) => f.featureId === prev) ? prev : feats[0]?.featureId || null));
+          if (pData.metrics?.faces?.length) {
+            const top = pData.metrics.faces.find((f) => f.isPlanar && f.normal[2] > 0.99);
+            setSelectedFaceRef((prev) =>
+              prev && pData.metrics.faces.some((f) => f.topoRef.canonical === prev)
+                ? prev
+                : (top ? top.topoRef.canonical : pData.metrics.faces[0].topoRef.canonical),
+            );
+          } else {
+            setSelectedFaceRef(null);
+          }
+        } else {
+          setPart(null);
+          setRevisions([]);
+          setSelectedFeatureId(null);
+          setSelectedFaceRef(null);
+        }
+
+        if (selAsmId) {
+          const [aData, bData] = await Promise.all([
+            api.getArtifact(auth, selAsmId),
+            api.getBom(auth, selAsmId),
+          ]);
+          setAsm(aData);
+          setOccurrences(aData.snapshot.occurrences || []);
+          setBomLines(bData.lines);
+        } else {
+          setAsm(null);
+          setOccurrences([]);
+          setBomLines([]);
+        }
+
+        const [tData, cData] = await Promise.all([
+          api.listTransfers(auth),
+          api.listConflicts(auth),
+        ]);
+        setTransfers(tData);
+        setConflicts(cData);
+
+        if (role === 'admin' || role === 'auditor') {
+          const logs = await api.listAudit(auth);
+          setAuditLogs(logs);
+        }
+        setSaveLabel(dict.labelSaved);
+      } catch (err) {
+        handleProblem(err);
       }
-      if (role === 'admin' || role === 'auditor') {
-        const logs = await api.listAudit(auth);
-        setAuditLogs(logs);
-      }
-      setSaveLabel(dict.labelSaved);
-    } catch (err) {
-      handleProblem(err);
-    }
-  }, [auth, projectId, role, dict.labelSaved, handleProblem]);
+    },
+    [auth, projectId, activePartId, activeAsmId, role, dict.labelSaved, handleProblem],
+  );
 
   useEffect(() => {
-    void refreshAll('proj_opensolid_demo');
+    void refreshProjectState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -207,7 +290,10 @@ export function App() {
         continue;
       }
       try {
-        await api.rebuildPart(auth, 'part_plate_01', (item.body as { features?: unknown[] }).features || []);
+        const targetId = part?.artifactId || activePartId;
+        if (targetId) {
+          await api.rebuildPart(auth, targetId, (item.body as { features?: unknown[] }).features || []);
+        }
       } catch (err) {
         if (err instanceof ApiProblemError && err.problem.status === 403) {
           remaining.push({ ...item, status: 'stopped_403', lastError: '403 Forbidden — stopped' });
@@ -223,8 +309,8 @@ export function App() {
       }
     }
     setOutbox(remaining);
-    if (remaining.length === 0) await refreshAll();
-  }, [offline, outbox, auth, refreshAll]);
+    if (remaining.length === 0) await refreshProjectState();
+  }, [offline, outbox, auth, part?.artifactId, activePartId, refreshProjectState]);
 
   useEffect(() => {
     if (!offline && outbox.some((i) => i.status === 'pending')) {
@@ -233,32 +319,163 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offline]);
 
+  const handleCreateEmptyProject = async () => {
+    const name = newProjectName.trim() || `Project ${projects.length + 1}`;
+    try {
+      const created = await api.createProject(auth, { name, defaultUnit: units });
+      setNewProjectName('');
+      await refreshProjectState(created.projectId);
+      setLastMsg(`Created empty project: ${created.name}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  const handleCreateNewPart = async (initialFeatures: FeatureItem[] = []) => {
+    if (!projectId) return;
+    const title = newPartTitle.trim() || `Part ${artifacts.length + 1}`;
+    try {
+      const created = await api.createArtifact(auth, projectId, {
+        kind: 'part',
+        title,
+        article: `PRT-${Math.floor(Math.random() * 900 + 100)}`,
+        materialCode: 'STEEL_S235',
+        snapshot: { features: initialFeatures, sketches: {} },
+      });
+      setNewPartTitle('');
+      await refreshProjectState(projectId, created.artifactId);
+      setMode(initialFeatures.length > 0 ? 'solid' : 'sketch');
+      setLastMsg(`Created part: ${created.title}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
   const updateFeatureHeight = useCallback(
     async (featureId: string, heightMm: number) => {
       if (!part?.snapshot.features) return;
       const updated = part.snapshot.features.map((f) =>
         f.featureId === featureId ? { ...f, parameters: { ...f.parameters, distance: heightMm } } : f,
       );
-      await queueOrRun('/v1/parts/part_plate_01/rebuild', { features: updated }, async () => {
+      await queueOrRun(`/v1/parts/${part.artifactId}/rebuild`, { features: updated }, async () => {
         try {
           await api.rebuildPart(auth, part.artifactId, updated);
-          await refreshAll();
+          await refreshProjectState(projectId, part.artifactId);
           setLastMsg(`Rebuilt ${featureId} -> ${heightMm} mm`);
         } catch (err) {
           handleProblem(err);
         }
       });
     },
-    [part, auth, queueOrRun, refreshAll, handleProblem],
+    [part, auth, projectId, queueOrRun, refreshProjectState, handleProblem],
   );
 
+  const previewFeatureHeight = useCallback(
+    async (featureId: string, heightMm: number) => {
+      if (!part?.snapshot.features) return;
+      const updated = part.snapshot.features.map((f) =>
+        f.featureId === featureId ? { ...f, parameters: { ...f.parameters, distance: heightMm } } : f,
+      );
+      try {
+        const res = await api.rebuildPart(auth, part.artifactId, updated, true);
+        const m = res.metrics as { volumeMm3?: number } | undefined;
+        setLastMsg(`Preview ${featureId}=${heightMm}mm → ${m?.volumeMm3 ?? '?'} mm³ (not saved)`);
+      } catch (err) {
+        handleProblem(err);
+      }
+    },
+    [part, auth, handleProblem],
+  );
+
+  const handleApplySketchProfile = async (
+    kind: 'extrude' | 'cut',
+    profile: SketchProfile,
+    distanceMm: number,
+    sketchDoc: SketchDoc,
+  ) => {
+    try {
+      let targetPart = part;
+      if (!targetPart) {
+        targetPart = await api.createArtifact(auth, projectId, {
+          kind: 'part',
+          title: newPartTitle.trim() || `Sketch Part ${artifacts.length + 1}`,
+          snapshot: { features: [], sketches: { [sketchDoc.id]: sketchDoc } },
+        });
+      }
+      const existing = targetPart.snapshot.features || [];
+      const parentIds = existing.length > 0 ? [existing[existing.length - 1].featureId] : [];
+      const newFeat: FeatureItem = {
+        featureId: `f_${kind}_${existing.length + 1}`,
+        kind,
+        parentIds,
+        sketchId: sketchDoc.id,
+        parameters:
+          kind === 'extrude'
+            ? { profile, distance: distanceMm }
+            : { profile, throughAll: true },
+        unit: 'mm',
+        resultBodyId: null,
+        state: 'VALID',
+      };
+      const nextFeats = [...existing, newFeat];
+      const nextSketches = { ...(targetPart.snapshot.sketches || {}), [sketchDoc.id]: sketchDoc };
+      await api.rebuildPart(auth, targetPart.artifactId, nextFeats, false, nextSketches);
+      await refreshProjectState(projectId, targetPart.artifactId);
+      setMode('solid');
+      setLastMsg(`Applied ${kind} from sketch ${sketchDoc.id}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  const handleAddFeature = async (feat: FeatureItem) => {
+    if (!part) return;
+    const nextFeats = [...(part.snapshot.features || []), feat];
+    try {
+      await api.rebuildPart(auth, part.artifactId, nextFeats);
+      await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`Added feature ${feat.featureId}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  const handleDeleteFeature = async (featureId: string) => {
+    if (!part) return;
+    const remaining = (part.snapshot.features || []).filter((f) => f.featureId !== featureId);
+    // Reparent downstream links cleanly when removing a feature from the stack
+    const cleaned = remaining.map((f, idx) => ({
+      ...f,
+      parentIds: f.parentIds.includes(featureId)
+        ? (idx > 0 ? [remaining[idx - 1].featureId] : [])
+        : f.parentIds,
+    }));
+    try {
+      await api.rebuildPart(auth, part.artifactId, cleaned);
+      await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`Deleted feature ${featureId}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  const handleForkDraftRevision = async () => {
+    if (!part) return;
+    try {
+      await api.createRevision(auth, part.artifactId, part.snapshot, part.currentRev, `fork-${Date.now()}`);
+      await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`Created new draft revision for ${part.artifactId}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
   const handleSplitFace = useCallback(async () => {
-    if (!part?.snapshot.features) return;
+    if (!part?.snapshot.features?.length) return;
     const feats = [...part.snapshot.features];
-    const hasSplit = feats.some((f) => f.featureId === 'f_split_n01');
-    if (hasSplit) return;
+    if (feats.some((f) => f.featureId === 'f_split_n01')) return;
     const lastId = feats[feats.length - 1].featureId;
-    const topRef = { featureId: 'f_base', localKey: 'top', entityType: 'face' };
+    const topRef = { featureId: feats[0].featureId, localKey: 'top', entityType: 'face' };
     feats.push({
       featureId: 'f_split_n01',
       kind: 'face_split',
@@ -281,19 +498,19 @@ export function App() {
     });
     try {
       await api.rebuildPart(auth, part.artifactId, feats);
-      await refreshAll();
+      await refreshProjectState(projectId, part.artifactId);
       setRebindOpen(true);
     } catch (err) {
       handleProblem(err);
     }
-  }, [part, auth, refreshAll, handleProblem]);
+  }, [part, auth, projectId, refreshProjectState, handleProblem]);
 
   const handleRebindConfirm = async (featureId: string, faceRef: TopoRef) => {
     if (!part) return;
     try {
       await api.rebindPart(auth, part.artifactId, featureId, faceRef);
       setRebindOpen(false);
-      await refreshAll();
+      await refreshProjectState(projectId, part.artifactId);
       setLastMsg(`Rebound ${featureId} -> ${faceRef.canonical}`);
     } catch (err) {
       handleProblem(err);
@@ -305,12 +522,12 @@ export function App() {
     try {
       const f = part.metrics.faces.find((x) => x.topoRef.canonical === selectedFaceRef);
       const res = await api.confirmContour(auth, part.artifactId, f?.topoRef);
-      await refreshAll();
-      setLastMsg(`${dict.contourConfirmed}: ${res.loops.loopCount} loops`);
+      await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`${dict.contourConfirmed}: ${res.loops.loopCount} loops, ${res.loops.thicknessMm} mm`);
     } catch (err) {
       handleProblem(err);
     }
-  }, [part, selectedFaceRef, auth, refreshAll, dict.contourConfirmed, handleProblem]);
+  }, [part, selectedFaceRef, auth, projectId, refreshProjectState, dict.contourConfirmed, handleProblem]);
 
   const handleExportFormat = async (fmt: 'step' | 'stl' | 'dxf') => {
     if (!part) return;
@@ -328,10 +545,21 @@ export function App() {
     setOccurrences((prev) =>
       prev.map((o) => (o.occurrenceId === occId ? { ...o, visible: !o.visible } : o)),
     );
-    // Notice: BOM is intentionally NOT filtered by visibility (SLD-F06 / SLD-S02)!
     setLastMsg(`Visibility toggled for ${occId} (BOM unchanged)`);
   };
 
+  const handleAddOccurrence = async (partId: string, partRev: number) => {
+    if (!asm) return;
+    try {
+      await api.addOccurrence(auth, asm.artifactId, { partId, partRev });
+      await refreshProjectState(projectId, activePartId, asm.artifactId);
+      setLastMsg(`Added occurrence ${partId}@r${partRev}`);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  // X32 ALWAYS pulls REAL outerLoop, innerLoops, thicknessMm, units directly from OCCT backend!
   const handleTriggerRoute = async (routeId: 'X26' | 'X27' | 'X32' | 'X33' | 'X34') => {
     if (!part) return;
     const baseEnv = {
@@ -342,31 +570,55 @@ export function App() {
       occurredAt: new Date().toISOString(),
       testStub: true,
     };
-    const envelopes: Record<string, unknown> = {
-      X26: { ...baseEnv, source: { app: 'OpenMath', artifactId: 'math_01', rev: 1 }, target: 'OpenSolid', kind: 'ParameterSet', payload: { parameter: 'length', value: 0.12, unit: 'm' } },
-      X27: { ...baseEnv, source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.currentRev }, target: 'OpenMath', kind: 'BodyMetrics', payload: { surfaceAreaMm2: part.metrics.surfaceAreaMm2, volumeMm3: part.metrics.volumeMm3, materialCode: part.materialCode, bodyVersion: part.currentRev } },
-      X32: { ...baseEnv, source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.currentRev }, target: 'OpenLaser', kind: 'FaceLoops', payload: { outerLoop: [[0, 0], [100, 0], [100, 50], [0, 50]], innerLoops: [[[20, 20], [30, 20], [30, 30], [20, 30]], [[70, 20], [80, 20], [80, 30], [70, 30]]], thicknessMm: 10, isPlanar: true, contourHash: part.confirmedContourHash } },
-      X33: { ...baseEnv, source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.currentRev }, target: 'OpenCad', kind: 'PartViews', payload: { views: ['front', 'top', 'right'], scale: '1:1', edgeRefs: [{ ref: 'f_base:edge:e_0', status: part.releaseBlocked ? 'SPLIT' : 'ACTIVE' }] } },
-      X34: { ...baseEnv, source: { app: 'OpenSolid', artifactId: asm?.artifactId || 'asm_plates_01', rev: 1 }, target: 'OpenERP', kind: 'AssemblyBOM', payload: { lines: bomLines } },
-    };
     try {
-      await api.proposeTransfer(auth, envelopes[routeId]);
-      await refreshAll();
-      setLastMsg(`Proposed route ${routeId}`);
+      let env: unknown;
+      if (routeId === 'X32') {
+        const realLoops = await api.getFaceLoops(
+          auth,
+          part.artifactId,
+          part.confirmedContourFaceRef || selectedFaceRef,
+          part.rev || part.currentRev,
+        );
+        env = {
+          ...baseEnv,
+          source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.rev || part.currentRev },
+          target: 'OpenLaser',
+          kind: 'FaceLoops',
+          payload: {
+            outerLoop: realLoops.outerLoop,
+            innerLoops: realLoops.innerLoops,
+            thicknessMm: realLoops.thicknessMm,
+            units: realLoops.units || 'mm',
+            isPlanar: realLoops.isPlanar,
+            contourHash: part.confirmedContourHash,
+          },
+        };
+      } else if (routeId === 'X26') {
+        env = { ...baseEnv, source: { app: 'OpenMath', artifactId: 'math_01', rev: 1 }, target: 'OpenSolid', kind: 'ParameterSet', payload: { parameter: 'length', value: 0.12, unit: 'm' } };
+      } else if (routeId === 'X27') {
+        env = { ...baseEnv, source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.currentRev }, target: 'OpenMath', kind: 'BodyMetrics', payload: { surfaceAreaMm2: part.metrics.surfaceAreaMm2, volumeMm3: part.metrics.volumeMm3, materialCode: part.materialCode, bodyVersion: part.currentRev } };
+      } else if (routeId === 'X33') {
+        env = { ...baseEnv, source: { app: 'OpenSolid', artifactId: part.artifactId, rev: part.currentRev }, target: 'OpenCad', kind: 'PartViews', payload: { views: ['front', 'top', 'right'], scale: '1:1', edgeRefs: [{ ref: 'f_base:edge:e_0', status: part.releaseBlocked ? 'SPLIT' : 'ACTIVE' }] } };
+      } else {
+        env = { ...baseEnv, source: { app: 'OpenSolid', artifactId: asm?.artifactId || part.artifactId, rev: asm?.currentRev || 1 }, target: 'OpenERP', kind: 'AssemblyBOM', payload: { lines: bomLines } };
+      }
+      await api.proposeTransfer(auth, env);
+      await refreshProjectState(projectId, part.artifactId, activeAsmId);
+      setLastMsg(`Proposed route ${routeId} (verified payload)`);
     } catch (err) {
       handleProblem(err);
     }
   };
 
-  // Keyboard command bar supporting full SLD-S01 / S03 / N01 workflow via keyboard (UI-04)
   const executeCommand = async (raw: string) => {
     const cmd = raw.trim().toLowerCase();
     setCmdInput('');
     if (!cmd) return;
     if (cmd.startsWith('height ') || cmd.startsWith('extrude ')) {
       const val = Number(cmd.split(/\s+/)[1].replace(',', '.'));
-      if (Number.isFinite(val) && val > 0) {
-        await updateFeatureHeight('f_base', val);
+      const baseFeat = part?.snapshot?.features?.find((f) => f.kind === 'extrude');
+      if (Number.isFinite(val) && val > 0 && baseFeat) {
+        await updateFeatureHeight(baseFeat.featureId, val);
       }
     } else if (cmd === 'split' || cmd === 'split-face') {
       await handleSplitFace();
@@ -375,7 +627,8 @@ export function App() {
     } else if (cmd === 'dxf' || cmd === 'step' || cmd === 'stl') {
       await handleExportFormat(cmd);
     } else if (cmd === 'demo' || cmd === 's01' || cmd.startsWith('rect')) {
-      await refreshAll('proj_opensolid_demo');
+      await api.seedDemo(auth, false, 'proj_opensolid_demo');
+      await refreshProjectState('proj_opensolid_demo', 'part_plate_01', 'asm_plates_01');
       setLastMsg('Loaded SLD-S01 (48 000 mm³, 3 loops)');
     } else if (cmd === 'section') {
       setMode('section');
@@ -404,6 +657,7 @@ export function App() {
     }
   };
 
+  const allParts = artifacts.filter((a) => a.kind === 'part');
   const selectedFeature: FeatureItem | null =
     part?.snapshot?.features?.find((f) => f.featureId === selectedFeatureId) ||
     part?.snapshot?.features?.[0] ||
@@ -427,7 +681,7 @@ export function App() {
           <div className="os-brand-mark" aria-hidden="true">OS</div>
           <div>
             <h1>OpenSolid</h1>
-            <span className="os-brand-sub">{dict.appSubtitle}</span>
+            <span className="os-brand-sub">{dict.appSubtitle} v1.1</span>
           </div>
         </div>
 
@@ -453,10 +707,30 @@ export function App() {
         </nav>
 
         <div className="os-toolbar-group">
-          <button className="btn btn-sm" onClick={() => { setProjectId('proj_opensolid_demo'); void refreshAll('proj_opensolid_demo'); }}>
+          <select
+            className="select"
+            aria-label="Active project"
+            value={projectId}
+            onChange={(e) => void refreshProjectState(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.projectId} value={p.projectId}>{p.name}</option>
+            ))}
+          </select>
+          <button
+            className="btn btn-sm"
+            onClick={async () => {
+              await api.seedDemo(auth, false, 'proj_opensolid_demo');
+              await refreshProjectState('proj_opensolid_demo', 'part_plate_01', 'asm_plates_01');
+            }}
+          >
             {dict.btnNewDemo}
           </button>
-          <button className="btn btn-sm" onClick={() => setEmptyMode(true)}>
+          <button
+            className="btn btn-sm"
+            data-testid="new-empty-project-btn"
+            onClick={() => void handleCreateEmptyProject()}
+          >
             <FolderPlus size={12} /> {dict.btnEmptyProject}
           </button>
         </div>
@@ -496,7 +770,7 @@ export function App() {
               if (!part) return;
               try {
                 await api.createRevision(auth, part.artifactId, part.snapshot, part.currentRev, `ui-save-${Date.now()}`);
-                await refreshAll();
+                await refreshProjectState(projectId, part.artifactId);
                 setSaveLabel(dict.labelSaved);
               } catch (err) {
                 handleProblem(err);
@@ -509,6 +783,7 @@ export function App() {
           <button
             className="btn btn-sm"
             onClick={async () => {
+              if (!projectId) return;
               try {
                 const { blob, filename } = await api.downloadBinary(auth, `/v1/projects/${projectId}/export-package`);
                 downloadBlob(blob, filename);
@@ -531,7 +806,42 @@ export function App() {
             <span className="os-mono">{part ? `r${part.currentRev}` : '—'}</span>
           </div>
           <div className="os-pane-scroll">
-            {!emptyMode && part && (
+            {/* Project Parts Selector & Creator */}
+            <div className="os-row" style={{ marginBottom: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 80 }}
+                placeholder="New part name..."
+                value={newPartTitle}
+                onChange={(e) => setNewPartTitle(e.target.value)}
+                aria-label="New part title"
+              />
+              <button className="btn btn-sm" data-testid="new-part-btn" onClick={() => void handleCreateNewPart([])}>
+                <Plus size={11} /> Part
+              </button>
+            </div>
+            {allParts.length > 0 && (
+              <>
+                <div className="os-tree-group-label">Parts ({allParts.length})</div>
+                <ul className="os-tree" role="tree" aria-label="Project parts">
+                  {allParts.map((ap) => (
+                    <li
+                      key={ap.artifactId}
+                      role="treeitem"
+                      tabIndex={0}
+                      aria-selected={activePartId === ap.artifactId}
+                      className="os-tree-item"
+                      onClick={() => void refreshProjectState(projectId, ap.artifactId, activeAsmId)}
+                    >
+                      <span className="os-tree-label os-mono" style={{ fontSize: 11 }}>{ap.artifactId}</span>
+                      <span className="badge badge-neutral">r{ap.currentRev}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            {part && (
               <>
                 <div className="os-tree-group-label">{dict.treeFeatures}</div>
                 <ul className="os-tree" role="tree" aria-label={dict.treeFeatures}>
@@ -556,7 +866,7 @@ export function App() {
 
                 <div className="os-tree-group-label">{dict.treeFaces}</div>
                 <ul className="os-tree" role="tree" aria-label={dict.treeFaces}>
-                  {(part.metrics.faces || []).slice(0, 8).map((f) => (
+                  {(part.metrics?.faces || []).slice(0, 8).map((f) => (
                     <li
                       key={f.topoRef.canonical}
                       role="treeitem"
@@ -576,7 +886,11 @@ export function App() {
                     </li>
                   ))}
                 </ul>
+              </>
+            )}
 
+            {occurrences.length > 0 && (
+              <>
                 <div className="os-tree-group-label">{dict.treeOccurrences}</div>
                 <ul className="os-tree" role="tree" aria-label={dict.treeOccurrences}>
                   {occurrences.map((o) => (
@@ -590,13 +904,14 @@ export function App() {
                 </ul>
               </>
             )}
+
             <div style={{ marginTop: 14, padding: 8, fontSize: 10, color: 'var(--ink-muted)', borderTop: '1px solid var(--border)' }} data-testid="kk-glyphs">
               {dict.kkGlyphSample}
             </div>
           </div>
         </aside>
 
-        {/* Center: Viewport / Sketch / Empty State + Keyboard Command Bar */}
+        {/* Center: Viewport / Arbitrary Sketch / Empty State + Keyboard Command Bar */}
         <section className="os-viewport-pane" aria-label="Primary CAD workspace">
           {errorBanner && (
             <div className="os-error-banner" role="alert">
@@ -609,23 +924,32 @@ export function App() {
             </div>
           )}
 
-          {emptyMode ? (
+          {mode === 'sketch' ? (
+            <SketchEditor2D
+              auth={auth}
+              dict={dict}
+              locale={locale}
+              initialSketch={part?.snapshot?.sketches ? Object.values(part.snapshot.sketches)[0] : null}
+              onApplyProfileToPart={(kind, prof, dist, sk) => void handleApplySketchProfile(kind, prof, dist, sk)}
+              onError={handleProblem}
+            />
+          ) : !part ? (
             <div className="os-empty">
               <Box size={40} color="#1456b8" />
               <h2>{dict.emptyTitle}</h2>
               <p style={{ maxWidth: 420, color: 'var(--ink-secondary)' }}>{dict.emptyBody}</p>
-              <button
-                className="btn btn-primary"
-                onClick={() => {
-                  setProjectId('proj_opensolid_demo');
-                  void refreshAll('proj_opensolid_demo');
-                }}
-              >
-                {dict.emptyCta}
-              </button>
+              <div className="os-row">
+                <button className="btn btn-primary" data-testid="empty-start-sketch-btn" onClick={() => setMode('sketch')}>
+                  <Layers size={14} /> Open 2D Sketch Editor
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => void handleCreateNewPart([])}
+                >
+                  {dict.emptyCta}
+                </button>
+              </div>
             </div>
-          ) : mode === 'sketch' ? (
-            <SketchEditor2D auth={auth} dict={dict} locale={locale} />
           ) : (
             <div className="os-canvas-wrap">
               <div className="os-metrics-hud" data-testid="metrics-hud">
@@ -647,7 +971,7 @@ export function App() {
                     <input
                       type="range"
                       min={0}
-                      max={12}
+                      max={14}
                       step={0.5}
                       value={sectionZ}
                       onChange={async (e) => {
@@ -722,6 +1046,7 @@ export function App() {
           dict={dict}
           locale={locale}
           artifact={part}
+          allParts={allParts}
           selectedFeature={selectedFeature}
           selectedFaceRef={selectedFaceRef}
           occurrences={occurrences}
@@ -731,16 +1056,21 @@ export function App() {
           revisions={revisions}
           conflicts={conflicts}
           onUpdateFeatureHeight={(fid, h) => void updateFeatureHeight(fid, h)}
+          onPreviewFeatureHeight={(fid, h) => void previewFeatureHeight(fid, h)}
+          onAddFeature={(feat) => void handleAddFeature(feat)}
+          onDeleteFeature={(fid) => void handleDeleteFeature(fid)}
+          onForkDraftRevision={() => void handleForkDraftRevision()}
           onSplitFace={() => void handleSplitFace()}
           onConfirmContour={() => void handleConfirmContour()}
           onOpenRebind={() => setRebindOpen(true)}
           onExportFormat={(fmt) => void handleExportFormat(fmt)}
           onToggleOccVisibility={handleToggleOccVisibility}
+          onAddOccurrence={(pid, prev) => void handleAddOccurrence(pid, prev)}
           onTriggerRoute={(r) => void handleTriggerRoute(r)}
           onAcceptTransfer={async (tid) => {
             try {
               await api.acceptTransfer(auth, tid);
-              await refreshAll();
+              await refreshProjectState(projectId, activePartId, activeAsmId);
             } catch (err) {
               handleProblem(err);
             }
@@ -749,7 +1079,7 @@ export function App() {
             if (!part) return;
             try {
               await api.transitionStatus(auth, part.artifactId, st, reason);
-              await refreshAll();
+              await refreshProjectState(projectId, part.artifactId, activeAsmId);
             } catch (err) {
               handleProblem(err);
             }
@@ -757,7 +1087,7 @@ export function App() {
           onResolveConflict={async (cid, action) => {
             try {
               await api.resolveConflict(auth, cid, action);
-              await refreshAll();
+              await refreshProjectState(projectId, activePartId, activeAsmId);
             } catch (err) {
               handleProblem(err);
             }
@@ -766,12 +1096,12 @@ export function App() {
             try {
               const { blob, filename } = await api.downloadBinary(auth, '/v1/audit/export?fmt=json', 'GET');
               downloadBlob(blob, filename);
-              await refreshAll();
+              await refreshProjectState(projectId, activePartId, activeAsmId);
             } catch (err) {
               handleProblem(err);
             }
           }}
-          onRefreshAudit={() => void refreshAll()}
+          onRefreshAudit={() => void refreshProjectState(projectId, activePartId, activeAsmId)}
         />
       </main>
 
@@ -794,6 +1124,7 @@ export function App() {
         </span>
         <button
           className={`btn btn-sm ${offline ? 'btn-danger' : ''}`}
+          data-testid="offline-toggle"
           onClick={() => setOffline((v) => !v)}
         >
           {offline ? <CloudOff size={11} /> : <Wifi size={11} />}

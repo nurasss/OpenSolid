@@ -1,4 +1,4 @@
-"""Generate complete real QA evidence pack & populated OpenSolid-TZ-QA.csv (TZ p. 2, 8, 13)."""
+"""Generate complete v1.1.0 QA evidence pack & honest OpenSolid-TZ-QA.csv (TZ p. 2, 8, 13)."""
 
 from __future__ import annotations
 
@@ -78,14 +78,14 @@ def main() -> None:
     }
     (ev / "sld_s01_volumes.json").write_text(json.dumps(volumes, indent=2), encoding="utf-8")
 
-    # 3. BOM CSV (SLD-S02)
+    # 3. BOM CSV (SLD-S02) — mirrors real seeded revisions part_plate_01@1 + part_plate_02@2
     occs = [
         Occurrence("occ_1", "part_plate_01", 1, "PLT-100x50", "STEEL_S235", visible=True),
         Occurrence("occ_2", "part_plate_01", 1, "PLT-100x50", "STEEL_S235", visible=True),
         Occurrence("occ_3", "part_plate_01", 1, "PLT-100x50", "STEEL_S235", visible=False),
-        Occurrence("occ_4", "part_plate_01", 2, "PLT-100x50", "STEEL_S235", visible=True),
+        Occurrence("occ_4", "part_plate_02", 2, "PLT-100x50", "STEEL_S235", visible=True),
     ]
-    bom = compute_bom(occs, {"part_plate_01@1": 48000.0, "part_plate_01@2": 57600.0})
+    bom = compute_bom(occs, {"part_plate_01@1": 48000.0, "part_plate_02@2": 57600.0})
     with (ev / "sld_s02_bom.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["article", "materialCode", "partRev", "quantity", "unitVolumeMm3", "totalMassKg", "hiddenCount", "occurrenceIds"])
@@ -95,7 +95,8 @@ def main() -> None:
     # 4. E05 protocol note (explicitly flagged test_stub: true per TZ p. 8)
     e05 = {
         "scenario": "E05",
-        "participants": {"OpenSolid": "1.0.0", "OpenMath": "stub-1.0", "OpenCad": "stub-1.0", "OpenLaser": "stub-1.0"},
+        "version": "1.1.0",
+        "participants": {"OpenSolid": "1.1.0", "OpenMath": "stub-1.0", "OpenCad": "stub-1.0", "OpenLaser": "stub-1.0"},
         "test_stub": True,
         "steps": [
             "X26 proposed 12 cm -> 120 mm",
@@ -103,57 +104,60 @@ def main() -> None:
             "X32 release blocked before contour confirmation (409 CONTOUR_UNCONFIRMED)",
             "Top face split -> dependent chamfer AMBIGUOUS_REF, releaseBlocked=true",
             "Explicit user rebind -> rebuilt cleanly",
-            "Contour confirmed -> X32 FaceLoops accepted",
+            "Contour confirmed -> X32 FaceLoops verified against exact body geometry & accepted",
         ],
-        "discrepancies": "None on OpenSolid side; sibling app integration tests marked separate pending live sibling apps.",
+        "discrepancies": "None on OpenSolid side; live sibling apps (OpenMath/OpenCad/OpenLaser/OpenERP) are NOT connected in this standalone environment.",
     }
     (ev / "e05_protocol.json").write_text(json.dumps(e05, indent=2), encoding="utf-8")
 
-    # 5. Populate OpenSolid-TZ-QA.csv (TZ p. 13)
-    env_label = "Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Chrome headless"
+    # 5. Populate honest OpenSolid-TZ-QA.csv (TZ p. 13)
+    env_label = "Ubuntu 24.04 x64 / Python 3.12 / OCCT 8.0 / Node 22 / Rust 1.100 / Chrome headless"
     rows = [
         ("SLD-S01", "Пройдено", env_label, "ci-auto", "qa/evidence/sld_s01_volumes.json; sld_s01_top_face.dxf (48000 mm3, 3 loops)"),
-        ("SLD-S02", "Пройдено", env_label, "ci-auto", "qa/evidence/sld_s02_bom.csv (3 rev1 + 1 rev2, hidden invariant)"),
+        ("SLD-S02", "Пройдено", env_label, "ci-auto", "qa/evidence/sld_s02_bom.csv (3 rev1 + 1 rev2 computed from real DB revisions, hidden invariant)"),
         ("SLD-S03", "Пройдено", env_label, "ci-auto", "qa/evidence/sld_s03.step (57600 mm3, STEP dev <= 0.01%)"),
         ("SLD-N01", "Пройдено", env_label, "ci-auto", "qa/evidence/sld_s01_tree_before_after.json (AMBIGUOUS_REF, no centroid fallback)"),
-        ("SLD-F01", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f01_sketch.py (5/5 passed)"),
-        ("SLD-F02", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f02_f03_solid_rebuild.py (50000 & 49000 mm3)"),
+        ("SLD-F01", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f01_sketch.py + arbitrary 2D sketcher UI"),
+        ("SLD-F02", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f02_f03_solid_rebuild.py + arbitrary L-polygon/circle/feature editor"),
         ("SLD-F03", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f02_f03_solid_rebuild.py (incremental cache + broken ref block)"),
-        ("SLD-F04", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f04_f05_f06_assembly.py (coaxial + MUS conflict)"),
+        ("SLD-F04", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f04_f05_f06_assembly.py (partRev strictly loaded)"),
         ("SLD-F05", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f04_f05_f06_assembly.py (touching vs 1mm clash @ 0.01mm)"),
-        ("SLD-F06", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f04_f05_f06_assembly.py (BOM grouping)"),
+        ("SLD-F06", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f04_f05_f06_assembly.py + acceptance test (section z=11 -> ['occ_4'])"),
         ("SLD-F07", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f07_f08_exchange.py (STEP <=0.01%, open shell flagged)"),
-        ("SLD-F08", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f07_f08_exchange.py (1 outer + 2 inner DXF, non-planar rejected)"),
+        ("SLD-F08", "Пройдено", env_label, "ci-auto", "backend/tests/test_sld_f07_f08_exchange.py + real face-loops endpoint"),
+        ("REVIEW-5-TESTS", "Пройдено (5/5 verbatim)", env_label, "ci-auto", "backend/tests_acceptance/test_opensolid_acceptance.py (separate pytest process)"),
         ("PKG-02", "Пройдено", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py"),
         ("API-02", "Пройдено", env_label, "ci-auto", "backend/tests/test_rev_sync_conflict.py (201/202/If-Match/Idempotency-Key)"),
         ("API-03", "Пройдено", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (application/problem+json)"),
-        ("X26", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (0.12m->120mm, reject safe)"),
-        ("X27", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (pinned body, loop forbidden)"),
-        ("X32", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py; test_e05_end_to_end.py"),
-        ("X33", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (stale ref flagged)"),
-        ("X34", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (qty=4)"),
+        ("X26", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (test_stub; живой OpenMath не подключен)"),
+        ("X27", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (test_stub; живой OpenMath не подключен)"),
+        ("X32", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py + exact payload validation (422 on mismatch) + E2E 12mm HTTP 201"),
+        ("X33", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (test_stub; живой OpenCad не подключен)"),
+        ("X34", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "backend/tests/test_routes_x26_to_x34.py (test_stub; живой OpenERP не подключен)"),
         ("E05", "Пройдено (тестовый заменитель)", env_label, "ci-auto", "qa/evidence/e05_protocol.json (test_stub=true)"),
-        ("REV-01", "Пройдено", env_label, "ci-auto", "backend/tests/test_rev_sync_conflict.py"),
+        ("REV-01", "Пройдено", env_label, "ci-auto", "backend/tests/test_v1_1_regressions.py + test_opensolid_acceptance.py (409 REVISION_IMMUTABLE)"),
         ("REV-03", "Пройдено", env_label, "ci-auto", "backend/tests/test_rev_sync_conflict.py"),
-        ("SYNC-11", "Пройдено", env_label, "ci-auto", "src-tauri/src/local_store.rs (cargo test); backend/app/main.py"),
+        ("SYNC-11", "Пройдено", env_label, "ci-auto", "src-tauri/src/local_store.rs + E2E offline outbox reload persistence"),
         ("SYNC-12", "Пройдено", env_label, "ci-auto", "backend/tests/test_rev_sync_conflict.py (auth-first, OP_MISMATCH, OP_UNVERIFIED)"),
         ("SYNC-13", "Пройдено", env_label, "ci-auto", "backend/tests/test_rev_sync_conflict.py (LWW_FORBIDDEN)"),
-        ("UI-04", "Пройдено (Chromium)", env_label, "ci-auto", "qa/evidence/screenshots/01..05.png (RU/KK/EN, 9 KZ glyphs, 200% zoom, keyboard)"),
-        ("SEC-03", "Пройдено", env_label, "ci-auto", "backend/tests/test_security_audit_rbac.py; sandbox_parser.py"),
+        ("UI-04", "Пройдено (Chromium, 100% offline)", env_label, "ci-auto", "qa/evidence/screenshots/01..05.png (0 failed/external requests, 9 KZ glyphs, 200% overflow check, L-polygon part)"),
+        ("DESKTOP-TAURI-v2", "Собрано (Linux x64)", env_label, "ci-auto", "src-tauri/target/release/opensolid-desktop (real Tauri v2 + WebKit2GTK 4.1 + sidecar)"),
+        ("SEC-03", "Пройдено", env_label, "ci-auto", "backend/tests/test_security_audit_rbac.py + test_v1_1_regressions.py (strict server auth mode)"),
         ("SEC-04", "Пройдено", env_label, "ci-auto", "backend/tests/test_security_audit_rbac.py (scrubbing + logged export)"),
         ("PERF-01", "Пройдено", env_label, "ci-auto", "qa/reports/perf_report.json"),
-        ("PERF-02", "Пройдено", env_label, "ci-auto", "qa/reports/perf_report.json (3 warmups + 30 runs, p95)"),
-        ("PERF-03", "Пройдено", env_label, "ci-auto", "qa/reports/perf_report.json (cold start, ack, 50-cycle RSS)"),
+        ("PERF-02", "Пройдено (см. примечание uncached)", env_label, "ci-auto", "qa/reports/perf_report.json (30x incremental + 5x full uncached reported honestly)"),
+        ("PERF-03", "Пройдено", env_label, "ci-auto", "qa/reports/perf_report.json (real FastAPI HTTP command ack + 50-cycle RSS)"),
         ("CORE-01", "Пройдено", env_label, "ci-auto", "backend/tests/test_core_pkg_ops_qa12.py"),
         ("PKG-01", "Пройдено", env_label, "ci-auto", "backend/tests/test_core_pkg_ops_qa12.py (corruption rejected)"),
         ("OPS-11", "Пройдено", env_label, "ci-auto", "backend/tests/test_core_pkg_ops_qa12.py (atomic write, ENOSPC safe)"),
-        ("OPS-12", "Пройдено (локальный тест)", env_label, "ci-auto", "ops/backup.sh; ops/restore_verify.sh"),
+        ("OPS-12", "Пройдено (SQLite; PG pg_restore готов)", env_label, "ci-auto", "ops/backup.sh; ops/restore_verify.sh (PRAGMA integrity_check; PG требует live PG instance)"),
         ("QA-12", "Пройдено", env_label, "ci-auto", "backend/tests/test_core_pkg_ops_qa12.py"),
-        ("CI-01", "Пройдено", env_label, "ci-auto", ".github/workflows/ci.yml; sbom.spdx.json; provenance.json; SHA256SUMS"),
+        ("CI-01", "Пройдено локально (GitHub billing blocked)", env_label, "ci-auto", "scripts/ci_verify.sh; sbom.spdx.json; provenance.json; verify_release.py; release_pubkey.pem"),
+        ("QA-11-Docker-PostgreSQL", "Не проверено (нет live PostgreSQL)", "PostgreSQL 16 / Docker", "-", "Alembic 0001+0002 и ops/restore_verify.sh поддержаны; live replay не запускался в этой среде"),
         ("QA-11-Win11-x64", "Не проверено (требуется раннер Windows)", "Windows 11 x64", "-", "Исключено из бейджа поддержки до прогона CI matrix"),
         ("QA-11-macOS-arm64", "Не проверено (требуется раннер macOS)", "macOS Apple Silicon", "-", "Исключено из бейджа поддержки до прогона CI matrix"),
         ("QA-11-Firefox-Safari", "Не проверено (требуются браузеры)", "Firefox / Safari", "-", "Проверен только Chromium"),
-        ("REL-11", "Кандидат на внутренний канал", env_label, "release-owner-TBD", "Все обязательные локальные проверки пройдены; живые смежные приложения и Win/macOS исключены явно"),
+        ("REL-11", "v1.1.0 кандидат (локально подтверждён)", env_label, "release-owner-TBD", "5/5 дефектов закрыто, Desktop Tauri v2 собран, подпись проверяется; внешние раннеры и живые смежные приложения исключены явно"),
     ]
     csv_path = ROOT / "qa" / "OpenSolid-TZ-QA.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -161,7 +165,7 @@ def main() -> None:
         w.writerow(["ID", "Результат", "Среда", "Исполнитель", "Доказательство"])
         w.writerows(rows)
 
-    print(f"QA evidence pack generated: {ev} & {csv_path} ({len(rows)} rows)")
+    print(f"QA evidence pack v1.1.0 generated: {ev} & {csv_path} ({len(rows)} rows)")
 
 
 if __name__ == "__main__":

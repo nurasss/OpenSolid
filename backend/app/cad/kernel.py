@@ -36,6 +36,9 @@ from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism, BRepPrim
 from OCP.collections import (
     IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeAncestorsMap,
 )
+from OCP.collections import (
+    IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeIndexedMap,
+)
 from OCP.collections import List_TopoDS_Shape
 from OCP.GC import GC_MakeCircle
 from OCP.GeomAbs import GeomAbs_Plane
@@ -195,36 +198,21 @@ def compute_surface_area(shape: TopoDS_Shape) -> float:
 
 
 def _count_entities(shape: TopoDS_Shape, kind: Any) -> int:
-    exp = TopExp_Explorer(shape, kind)
-    seen: list[Any] = []
-    while exp.More():
-        cur = exp.Current()
-        if not any(cur.IsSame(s) for s in seen):
-            seen.append(cur)
-        exp.Next()
-    return len(seen)
+    smap = ShapeIndexedMap()
+    TopExp.MapShapes_s(shape, kind, smap)
+    return int(smap.Extent())
 
 
 def _iter_unique_faces(shape: TopoDS_Shape) -> list[TopoDS_Face]:
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    faces: list[TopoDS_Face] = []
-    while exp.More():
-        f = TopoDS.Face(exp.Current())
-        if not any(f.IsSame(prev) for prev in faces):
-            faces.append(f)
-        exp.Next()
-    return faces
+    smap = ShapeIndexedMap()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, smap)
+    return [TopoDS.Face(smap.FindKey(i)) for i in range(1, smap.Extent() + 1)]
 
 
 def _iter_unique_edges(shape: TopoDS_Shape) -> list[TopoDS_Edge]:
-    exp = TopExp_Explorer(shape, TopAbs_EDGE)
-    edges: list[TopoDS_Edge] = []
-    while exp.More():
-        e = TopoDS.Edge(exp.Current())
-        if not any(e.IsSame(prev) for prev in edges):
-            edges.append(e)
-        exp.Next()
-    return edges
+    smap = ShapeIndexedMap()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, smap)
+    return [TopoDS.Edge(smap.FindKey(i)) for i in range(1, smap.Extent() + 1)]
 
 
 def check_closed_manifold(shape: TopoDS_Shape) -> tuple[bool, int]:

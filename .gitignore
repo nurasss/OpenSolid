@@ -30,6 +30,7 @@ ops/backups/
 
 # Secrets / keys
 *.pem
+!qa/reports/release_pubkey.pem
 *.key
 .env
 .env.*

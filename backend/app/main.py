@@ -31,7 +31,7 @@ from app.cad.exchange_io import (
     extract_face_loops,
     import_step_and_validate,
 )
-from app.cad.kernel import KernelError, make_box_body, tessellate_body
+from app.cad.kernel import KernelError, tessellate_body
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
@@ -58,7 +58,15 @@ from app.core.idempotency import (
     store_idempotency,
 )
 from app.core.ratelimit import rate_limiter
-from app.core.security import Principal, ensure_org_and_user, get_principal, require_permission
+from app.core.security import (
+    Principal,
+    ensure_org_and_user,
+    get_principal,
+    is_local_mode,
+    make_signed_session_token,
+    require_permission,
+)
+from app.db import session as db_sess
 from app.db.models import (
     Artifact,
     Comment,
@@ -72,8 +80,9 @@ from app.db.models import (
     Revision,
     Transfer,
 )
-from app.db.session import Base, SessionLocal, engine, get_db
+from app.db.session import Base, get_db
 from app.services.revision_service import (
+    IMMUTABLE_STATUSES,
     apply_impact_decision,
     build_impact_preview,
     compute_geometry_hash,
@@ -96,22 +105,24 @@ from app.services.transfer_service import (
 )
 from app.worker import enqueue_job
 
-# In-memory rebuild cache per artifact (disposable; canonical state persists in DB)
-_PART_CACHES: dict[str, PartRebuildCache] = {}
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# In-memory rebuild cache strictly keyed by (artifact_id, rev) so revisions NEVER leak across each other!
+_PART_CACHES: dict[tuple[str, int], PartRebuildCache] = {}
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=db_sess.engine)
     if os.environ.get("OPENSOLID_AUTO_SEED", "true").lower() in ("1", "true", "yes"):
-        with SessionLocal() as db:
+        with db_sess.SessionLocal() as db:
             seed_demo_project(db)
     yield
 
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.0.0",
+    version="1.1.0",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -195,10 +206,27 @@ def _get_latest_revision(db: Session, art: Artifact, rev: int | None = None) -> 
     return row
 
 
-def _rebuild_from_snapshot(artifact_id: str, snapshot: dict[str, Any], use_cache: bool = True):
+def _rebuild_from_snapshot(
+    artifact_id: str,
+    snapshot: dict[str, Any],
+    rev: int = 1,
+    use_cache: bool = True,
+):
     feats = [Feature.from_dict(f) for f in snapshot.get("features", [])]
-    cache = _PART_CACHES.setdefault(artifact_id, PartRebuildCache()) if use_cache else PartRebuildCache()
+    cache = _PART_CACHES.setdefault((artifact_id, rev), PartRebuildCache()) if use_cache else PartRebuildCache()
     return rebuild_part(feats, cache=cache)
+
+
+def _ensure_rev_immutable_guard(art: Artifact, rev_row: Revision, trace_id: str, action: str) -> None:
+    if rev_row.status in IMMUTABLE_STATUSES:
+        raise ProblemError(
+            409,
+            "REVISION_IMMUTABLE",
+            "Revision is immutable",
+            f"Revision {rev_row.rev} of '{art.artifact_id}' has status '{rev_row.status}' and cannot be mutated by '{action}'.",
+            "Create a new draft revision via POST /v1/artifacts/{id}/revisions or pass preview=true.",
+            trace_id=trace_id,
+        )
 
 
 def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[str, Any]:
@@ -211,7 +239,7 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
         "article": art.article,
         "materialCode": art.material_code,
         "currentRev": art.current_rev,
-        "status": art.status,
+        "status": rev_row.status if rev_row is not None else art.status,
         "isStale": art.is_stale,
         "staleReason": art.stale_reason,
         "unpublishedReason": art.unpublished_reason,
@@ -219,6 +247,7 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
         "ownerApp": art.owner_app,
         "confirmedContourHash": art.confirmed_contour_hash,
         "confirmedContourFaceRef": art.confirmed_contour_face_ref,
+        "confirmedContourData": art.confirmed_contour_data,
         "updatedAt": (
             art.updated_at.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
             if art.updated_at and art.updated_at.tzinfo is None
@@ -226,6 +255,7 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
         ),
     }
     if rev_row is not None:
+        out["rev"] = rev_row.rev
         out["snapshot"] = rev_row.snapshot
         out["metrics"] = rev_row.metrics
         out["geometryHash"] = rev_row.geometry_hash
@@ -235,15 +265,48 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
     return out
 
 
-# ---------------- Health ----------------
+# ---------------- Health & Auth Session ----------------
 @app.get("/healthz")
 @app.get("/v1/health")
 def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.0.0",
+        "version": "1.1.0",
+        "localMode": is_local_mode(),
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+
+
+@app.post("/v1/auth/session")
+def api_issue_session(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Issue a signed session token for an active DB member (used in server mode & login flows)."""
+    org_id = str(payload.get("orgId", "")).strip()
+    user_id = str(payload.get("userId", "")).strip()
+    if not org_id or not user_id:
+        raise ProblemError(422, "INVALID_CREDENTIALS", "orgId and userId required", "Provide orgId and userId.", "Retry with valid credentials.")
+    mem = db.execute(
+        select(Membership).where(Membership.org_id == org_id, Membership.user_id == user_id)
+    ).scalar_one_or_none()
+    if mem is None:
+        raise ProblemError(
+            403,
+            "NO_MEMBERSHIP",
+            "Access denied",
+            f"User '{user_id}' has no active membership in '{org_id}'.",
+            "Request membership from organization administrator.",
+        )
+    tok = make_signed_session_token(org_id, user_id, mem.role)
+    return {
+        "sessionToken": tok,
+        "orgId": org_id,
+        "userId": user_id,
+        "role": mem.role,
+        "canExport": mem.can_export,
+        "canRemoteAssist": mem.can_remote_assist,
     }
 
 
@@ -263,6 +326,107 @@ def list_projects(principal: Principal = Depends(get_principal), db: Session = D
         }
         for p in rows
     ]
+
+
+@app.post("/v1/projects", status_code=201)
+def api_create_project(
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_permission(principal, "edit")
+    ensure_org_and_user(db, principal.org_id, principal.user_id)
+    name = str(payload.get("name", "")).strip() or "New Project"
+    pid = str(payload.get("projectId") or f"proj_{uuid.uuid4().hex[:8]}").strip()
+    unit = str(payload.get("defaultUnit", "mm")).strip().lower()
+    if unit not in ("mm", "cm", "m", "in"):
+        raise ProblemError(422, "INVALID_UNIT", "Unsupported unit", f"Unit '{unit}' not supported.", "Use mm, cm, m, or in.", trace_id=principal.trace_id)
+    if db.get(Project, pid) is not None:
+        raise ProblemError(409, "PROJECT_EXISTS", "Project ID already exists", f"Project '{pid}' already exists.", "Choose a unique projectId.", trace_id=principal.trace_id)
+    proj = Project(
+        project_id=pid,
+        org_id=principal.org_id,
+        name=name,
+        default_unit=unit,
+        schema_version="1.1",
+        owner_id=principal.user_id,
+        description=str(payload.get("description", "")),
+    )
+    db.add(proj)
+    log_audit(db, principal, "project.create", "project", pid, meta={"name": name, "defaultUnit": unit})
+    db.commit()
+    return {
+        "projectId": proj.project_id,
+        "orgId": proj.org_id,
+        "name": proj.name,
+        "defaultUnit": proj.default_unit,
+        "schemaVersion": proj.schema_version,
+        "ownerId": proj.owner_id,
+        "description": proj.description,
+    }
+
+
+@app.post("/v1/projects/{project_id}/artifacts", status_code=201)
+def api_create_artifact(
+    project_id: str,
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_permission(principal, "edit")
+    proj = db.execute(
+        select(Project).where(Project.org_id == principal.org_id, Project.project_id == project_id)
+    ).scalar_one_or_none()
+    if proj is None:
+        raise ProblemError(404, "PROJECT_NOT_FOUND", "Project not found", f"Project '{project_id}' not found.", "Verify projectId.", trace_id=principal.trace_id)
+    kind = str(payload.get("kind", "part")).strip().lower()
+    if kind not in ("part", "assembly", "sketch", "bom"):
+        raise ProblemError(422, "INVALID_KIND", "Unsupported artifact kind", f"Kind '{kind}' invalid.", "Use part, assembly, sketch, or bom.", trace_id=principal.trace_id)
+    aid = str(payload.get("artifactId") or f"{kind}_{uuid.uuid4().hex[:8]}").strip()
+    if db.get(Artifact, aid) is not None:
+        raise ProblemError(409, "ARTIFACT_EXISTS", "Artifact ID exists", f"Artifact '{aid}' already exists.", "Choose a unique artifactId.", trace_id=principal.trace_id)
+    title = str(payload.get("title", "")).strip() or f"New {kind}"
+    article = str(payload.get("article", "")).strip() or aid.upper()
+    material = str(payload.get("materialCode", "STEEL_S235")).strip().upper()
+    snapshot = dict(payload.get("snapshot") or ({"features": [], "sketches": {}} if kind == "part" else {"occurrences": [], "mates": []}))
+    metrics: dict[str, Any] = {}
+    ghash: str | None = None
+    release_blocked = False
+    if kind == "part" and snapshot.get("features"):
+        rep = _rebuild_from_snapshot(aid, snapshot, rev=1, use_cache=False)
+        release_blocked = rep.release_blocked
+        if rep.body is not None:
+            metrics = rep.body.to_metrics_dict()
+            ghash = compute_geometry_hash(metrics, snapshot=snapshot)
+    art = Artifact(
+        artifact_id=aid,
+        org_id=principal.org_id,
+        project_id=project_id,
+        kind=kind,
+        title=title,
+        article=article,
+        material_code=material,
+        current_rev=1,
+        status="draft",
+        owner_app="OpenSolid",
+    )
+    db.add(art)
+    db.flush()
+    rev_obj = Revision(
+        org_id=principal.org_id,
+        artifact_id=aid,
+        rev=1,
+        status="draft",
+        snapshot=snapshot,
+        metrics=metrics,
+        geometry_hash=ghash,
+        author_id=principal.user_id,
+        release_blocked=release_blocked,
+    )
+    db.add(rev_obj)
+    log_audit(db, principal, "artifact.create", "artifact", aid, new_rev=1, meta={"kind": kind, "projectId": project_id})
+    db.commit()
+    return _serialize_artifact(art, rev_obj)
 
 
 @app.post("/v1/projects/seed-demo", status_code=201)
@@ -361,7 +525,7 @@ def get_artifact(
     rev_row = _get_latest_revision(db, art, rev=rev)
     data = _serialize_artifact(art, rev_row)
     if art.kind == "part" and rev_row.snapshot.get("features"):
-        rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot)
+        rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
         data["rebuild"] = rep.to_dict()
         if rep.body is not None:
             data["mesh"] = tessellate_body(rep.body)
@@ -482,21 +646,31 @@ def create_revision(
     metrics: dict[str, Any] = payload.get("metrics", {})
     release_blocked = False
     ghash: str | None = None
+    prev_rev = art.current_rev
+    new_rev = prev_rev + 1
     if art.kind == "part" and snapshot.get("features"):
-        rep = _rebuild_from_snapshot(art.artifact_id, snapshot)
+        rep = _rebuild_from_snapshot(art.artifact_id, snapshot, rev=new_rev, use_cache=False)
         release_blocked = rep.release_blocked
         if rep.body is not None:
             metrics = rep.body.to_metrics_dict()
-            ghash = compute_geometry_hash(metrics)
+            ghash = compute_geometry_hash(metrics, snapshot=snapshot)
 
-    prev_rev = art.current_rev
-    new_rev = prev_rev + 1
     art.current_rev = new_rev
     art.status = "draft"
-    # Geometry changed -> invalidate previously confirmed contour hash (SLD-S03!)
+    # New revision invalidates prior contour confirmation (SLD-S03 / X32!)
     if art.confirmed_contour_hash and ghash != art.confirmed_contour_hash:
         art.is_stale = True
-        art.stale_reason = "Geometry changed; planar contour must be re-confirmed before OpenLaser release."
+        art.stale_reason = "Geometry changed in new revision; planar contour must be re-confirmed before OpenLaser release."
+        art.confirmed_contour_hash = None
+        art.confirmed_contour_face_ref = None
+        art.confirmed_contour_data = None
+    elif art.confirmed_contour_hash:
+        # Even if identical geometry, require confirmation against the new revision number
+        art.confirmed_contour_hash = None
+        art.confirmed_contour_face_ref = None
+        art.confirmed_contour_data = None
+        art.is_stale = True
+        art.stale_reason = "New revision created; re-confirm planar contour before OpenLaser release."
 
     rev_obj = Revision(
         org_id=principal.org_id,
@@ -593,29 +767,44 @@ def api_rebuild_part(
     raw_features = payload.get("features", rev_row.snapshot.get("features", []))
     preview_only = bool(payload.get("preview", False))
 
+    if not preview_only:
+        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
+
     feats = [Feature.from_dict(f) for f in raw_features]
-    cache = PartRebuildCache() if preview_only else _PART_CACHES.setdefault(art.artifact_id, PartRebuildCache())
+    cache = PartRebuildCache() if preview_only else _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
     rep = rebuild_part(feats, cache=cache)
+
+    snap_preview = dict(rev_row.snapshot)
+    snap_preview["features"] = [f.to_dict() for f in feats]
+    if "sketches" in payload and isinstance(payload["sketches"], dict):
+        snap_preview["sketches"] = payload["sketches"]
 
     resp: dict[str, Any] = {"rebuild": rep.to_dict(), "preview": preview_only}
     if rep.body is not None:
         metrics = rep.body.to_metrics_dict()
         resp["metrics"] = metrics
         resp["mesh"] = tessellate_body(rep.body)
-        resp["geometryHash"] = compute_geometry_hash(metrics)
+        resp["geometryHash"] = compute_geometry_hash(metrics, snapshot=snap_preview)
 
     if not preview_only:
-        snap = dict(rev_row.snapshot)
-        snap["features"] = [f.to_dict() for f in feats]
-        rev_row.snapshot = snap
+        rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
         if rep.body is not None:
             new_hash = resp["geometryHash"]
             if art.confirmed_contour_hash and new_hash != art.confirmed_contour_hash:
                 art.is_stale = True
-                art.stale_reason = "Geometry changed; contour re-confirmation required."
+                art.stale_reason = "Geometry or feature coordinates changed; planar contour must be re-confirmed."
+                art.confirmed_contour_hash = None
+                art.confirmed_contour_face_ref = None
+                art.confirmed_contour_data = None
             rev_row.metrics = resp["metrics"]
             rev_row.geometry_hash = new_hash
+        elif rep.release_blocked:
+            art.is_stale = True
+            art.stale_reason = "Rebuild blocked by unresolved topological reference."
+            art.confirmed_contour_hash = None
+            art.confirmed_contour_face_ref = None
+            art.confirmed_contour_data = None
         log_audit(
             db,
             principal,
@@ -640,10 +829,12 @@ def api_rebind_part(
     require_permission(principal, "edit")
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art)
+    _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebind")
+
     feature_id = str(payload["featureId"])
     new_face_ref = payload["newFaceRef"]
     feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
-    cache = _PART_CACHES.setdefault(art.artifact_id, PartRebuildCache())
+    cache = _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
 
     snap = dict(rev_row.snapshot)
@@ -653,7 +844,12 @@ def api_rebind_part(
     out: dict[str, Any] = {"rebuild": rep.to_dict()}
     if rep.body is not None:
         metrics = rep.body.to_metrics_dict()
-        ghash = compute_geometry_hash(metrics)
+        ghash = compute_geometry_hash(metrics, snapshot=snap)
+        if art.confirmed_contour_hash and ghash != art.confirmed_contour_hash:
+            art.is_stale = True
+            art.confirmed_contour_hash = None
+            art.confirmed_contour_face_ref = None
+            art.confirmed_contour_data = None
         rev_row.metrics = metrics
         rev_row.geometry_hash = ghash
         out["metrics"] = metrics
@@ -670,6 +866,40 @@ def api_rebind_part(
     )
     db.commit()
     return out
+
+
+@app.get("/v1/parts/{artifact_id}/face-loops")
+def api_get_face_loops(
+    artifact_id: str,
+    face_ref: str | None = Query(default=None),
+    rev: int | None = Query(default=None),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return exact OCCT planar face loops & thickness for UI previews and X32 transfers."""
+    art = _get_artifact_or_404(db, principal, artifact_id)
+    rev_row = _get_latest_revision(db, art, rev=rev)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
+    if rep.body is None:
+        raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
+    if face_ref:
+        parts = face_ref.split(":", 2)
+        tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
+    else:
+        top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
+        if top is None:
+            raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify face_ref.", trace_id=principal.trace_id)
+        tref = top.topo_ref
+    try:
+        loops = extract_face_loops(rep.body, tref)
+    except NonPlanarFaceError as exc:
+        raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
+    return {
+        **loops,
+        "artifactId": art.artifact_id,
+        "rev": rev_row.rev,
+        "geometryHash": rev_row.geometry_hash,
+    }
 
 
 @app.post("/v1/parts/{artifact_id}/confirm-contour")
@@ -691,7 +921,7 @@ def api_confirm_contour(
             "Rebind broken features and rebuild cleanly.",
             trace_id=principal.trace_id,
         )
-    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
 
@@ -709,9 +939,12 @@ def api_confirm_contour(
     except NonPlanarFaceError as exc:
         raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
 
-    ghash = rev_row.geometry_hash or compute_geometry_hash(rep.body.to_metrics_dict())
+    metrics = rep.body.to_metrics_dict()
+    ghash = compute_geometry_hash(metrics, snapshot=rev_row.snapshot)
+    rev_row.geometry_hash = ghash
     art.confirmed_contour_hash = ghash
     art.confirmed_contour_face_ref = tref.canonical
+    art.confirmed_contour_data = {**loops, "rev": rev_row.rev, "geometryHash": ghash}
     art.is_stale = False
     art.stale_reason = None
     log_audit(
@@ -721,7 +954,7 @@ def api_confirm_contour(
         target_type="artifact",
         target_id=art.artifact_id,
         new_rev=art.current_rev,
-        meta={"faceRef": tref.canonical, "loopCount": loops["loopCount"]},
+        meta={"faceRef": tref.canonical, "loopCount": loops["loopCount"], "thicknessMm": loops["thicknessMm"]},
     )
     db.commit()
     return {
@@ -738,13 +971,14 @@ def api_export_part(
     artifact_id: str,
     fmt: str,
     face_ref: str | None = Query(default=None),
+    rev: int | None = Query(default=None),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> Response:
     require_permission(principal, "export")
     art = _get_artifact_or_404(db, principal, artifact_id)
-    rev_row = _get_latest_revision(db, art)
-    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot)
+    rev_row = _get_latest_revision(db, art, rev=rev)
+    rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev)
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No body to export", "Rebuild part first.", "Fix geometry.", trace_id=principal.trace_id)
 
@@ -811,6 +1045,39 @@ async def api_validate_step_upload(
 
 
 # ---------------- Assemblies (SLD-F04, F05, F06, Section) ----------------
+def _load_part_revision_or_404(
+    db: Session,
+    principal: Principal,
+    part_id: str,
+    part_rev: int,
+) -> tuple[Artifact, Revision]:
+    part_art = db.execute(
+        select(Artifact).where(Artifact.org_id == principal.org_id, Artifact.artifact_id == part_id)
+    ).scalar_one_or_none()
+    if part_art is None:
+        raise ProblemError(
+            404,
+            "PART_NOT_FOUND",
+            "Referenced part not found",
+            f"Assembly references missing part '{part_id}' (rev {part_rev}).",
+            "Add the missing part or update the occurrence reference.",
+            trace_id=principal.trace_id,
+        )
+    rev_row = db.execute(
+        select(Revision).where(Revision.artifact_id == part_art.artifact_id, Revision.rev == part_rev)
+    ).scalar_one_or_none()
+    if rev_row is None:
+        raise ProblemError(
+            404,
+            "PART_REVISION_NOT_FOUND",
+            "Referenced part revision not found",
+            f"Assembly references '{part_id}' rev {part_rev}, which does not exist.",
+            "Pin occurrence to an existing revision or create the missing revision first.",
+            trace_id=principal.trace_id,
+        )
+    return part_art, rev_row
+
+
 @app.get("/v1/assemblies/{artifact_id}/bom")
 def api_get_bom(
     artifact_id: str,
@@ -834,7 +1101,17 @@ def api_get_bom(
         )
         for o in rev_row.snapshot.get("occurrences", [])
     ]
-    part_vols = rev_row.metrics.get("partVolumes", {})
+    # Compute EVERY (partId, partRev) volume strictly from its real persisted Revision record!
+    part_vols: dict[str, float] = {}
+    for occ in occs:
+        rkey = f"{occ.part_id}@{occ.part_rev}"
+        if rkey not in part_vols:
+            part_art, part_rev_row = _load_part_revision_or_404(db, principal, occ.part_id, occ.part_rev)
+            vol = part_rev_row.metrics.get("volumeMm3")
+            if vol is None and part_rev_row.snapshot.get("features"):
+                rep = _rebuild_from_snapshot(part_art.artifact_id, part_rev_row.snapshot, rev=part_rev_row.rev)
+                vol = rep.body.volume_mm3 if rep.body is not None else 0.0
+            part_vols[rkey] = float(vol or 0.0)
     lines = compute_bom(occs, part_vols)
     return {
         "artifactId": art.artifact_id,
@@ -842,7 +1119,75 @@ def api_get_bom(
         "lines": [ln.to_dict() for ln in lines],
         "totalInstances": len(occs),
         "visibilityAffectsBom": False,
+        "volumesVerifiedFromBodies": True,
     }
+
+
+@app.post("/v1/assemblies/{artifact_id}/occurrences", status_code=201)
+def api_add_occurrence(
+    artifact_id: str,
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_permission(principal, "edit")
+    art = _get_artifact_or_404(db, principal, artifact_id)
+    rev_row = _get_latest_revision(db, art)
+    _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "add_occurrence")
+    part_id = str(payload["partId"])
+    part_rev = int(payload.get("partRev", 1))
+    part_art, _ = _load_part_revision_or_404(db, principal, part_id, part_rev)
+    snap = dict(rev_row.snapshot)
+    occs = list(snap.get("occurrences", []))
+    occ_id = str(payload.get("occurrenceId") or f"occ_{len(occs) + 1}_{uuid.uuid4().hex[:4]}")
+    new_occ = {
+        "occurrenceId": occ_id,
+        "partId": part_id,
+        "partRev": part_rev,
+        "article": str(payload.get("article") or part_art.article),
+        "materialCode": str(payload.get("materialCode") or part_art.material_code),
+        "visible": bool(payload.get("visible", True)),
+        "grounded": bool(payload.get("grounded", False)),
+        "transform": payload.get("transform") or {"tx": 0, "ty": 0, "tz": 0, "rx": 0, "ry": 0, "rz": 0},
+        "name": str(payload.get("name") or f"{part_art.title} (r{part_rev})"),
+        "pinReason": payload.get("pinReason"),
+    }
+    occs.append(new_occ)
+    snap["occurrences"] = occs
+    rev_row.snapshot = snap
+    log_audit(db, principal, "assembly.occurrence.add", "artifact", art.artifact_id, new_rev=art.current_rev, meta={"occId": occ_id, "partId": part_id, "partRev": part_rev})
+    db.commit()
+    return new_occ
+
+
+@app.patch("/v1/assemblies/{artifact_id}/occurrences/{occ_id}")
+def api_update_occurrence(
+    artifact_id: str,
+    occ_id: str,
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_permission(principal, "edit")
+    art = _get_artifact_or_404(db, principal, artifact_id)
+    rev_row = _get_latest_revision(db, art)
+    _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "update_occurrence")
+    snap = dict(rev_row.snapshot)
+    occs = [dict(o) for o in snap.get("occurrences", [])]
+    found = next((o for o in occs if o["occurrenceId"] == occ_id), None)
+    if found is None:
+        raise ProblemError(404, "OCCURRENCE_NOT_FOUND", "Occurrence not found", f"'{occ_id}' not found.", "Check occurrence ID.", trace_id=principal.trace_id)
+    if "partRev" in payload:
+        new_rev = int(payload["partRev"])
+        _load_part_revision_or_404(db, principal, found["partId"], new_rev)
+        found["partRev"] = new_rev
+    for k in ("visible", "grounded", "transform", "name", "pinReason"):
+        if k in payload:
+            found[k] = payload[k]
+    snap["occurrences"] = occs
+    rev_row.snapshot = snap
+    db.commit()
+    return found
 
 
 @app.post("/v1/assemblies/{artifact_id}/solve")
@@ -878,24 +1223,35 @@ def api_solve_assembly(
         )
         for m in payload.get("mates", [])
     ]
-    bodies: dict[str, Any] = {}
+    # Load bodies strictly keyed by (partId, partRev) — NEVER substitute latest revision or dummy box!
+    bodies_by_rev: dict[str, Any] = {}
     for o in occs:
-        if o.part_id not in bodies:
-            part_art = db.execute(
-                select(Artifact).where(Artifact.org_id == principal.org_id, Artifact.artifact_id == o.part_id)
-            ).scalar_one_or_none()
-            if part_art is not None:
-                prev = _get_latest_revision(db, part_art)
-                rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot)
-                if rep.body is not None:
-                    bodies[o.part_id] = rep.body
-            else:
-                bodies[o.part_id] = make_box_body(o.part_id, "f0", 10.0, 10.0, 10.0)
+        rev_key = f"{o.part_id}@{o.part_rev}"
+        if rev_key not in bodies_by_rev:
+            part_art, prev = _load_part_revision_or_404(db, principal, o.part_id, o.part_rev)
+            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev)
+            if rep.body is None:
+                raise ProblemError(409, "PART_BODY_INVALID", "Referenced part body invalid", f"Cannot build '{rev_key}'.", "Fix broken features on referenced part revision.", trace_id=principal.trace_id)
+            bodies_by_rev[rev_key] = rep.body
 
-    solve_res = solve_assembly(occs, mates, bodies)
-    for o in occs:
+    # Map occurrence-specific body lookup via synthetic keys matching solver expectations
+    occs_solver = [
+        Occurrence(
+            occurrence_id=o.occurrence_id,
+            part_id=f"{o.part_id}@{o.part_rev}",
+            part_rev=o.part_rev,
+            article=o.article,
+            material_code=o.material_code,
+            visible=o.visible,
+            grounded=o.grounded,
+            transform=o.transform,
+        )
+        for o in occs
+    ]
+    solve_res = solve_assembly(occs_solver, mates, bodies_by_rev)
+    for o in occs_solver:
         o.transform = solve_res.transforms[o.occurrence_id]
-    clash_res = detect_clashes(occs, bodies, tolerance_mm=float(payload.get("toleranceMm", 0.01)))
+    clash_res = detect_clashes(occs_solver, bodies_by_rev, tolerance_mm=float(payload.get("toleranceMm", 0.01)))
     _ = art
     return {"solve": solve_res.to_dict(), "clashes": clash_res}
 
@@ -913,33 +1269,40 @@ def api_section_assembly(
     plane_origin = payload.get("planeOrigin", [0.0, 0.0, 5.0])
     plane_normal = payload.get("planeNormal", [0.0, 0.0, 1.0])
 
-    # Build cached tessellation per part
-    meshes: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    # Build cached tessellation strictly keyed by (partId, partRev)!
+    meshes: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
     for o in occs_raw:
-        pid = o["partId"]
-        if pid not in meshes:
-            part_art = db.execute(
-                select(Artifact).where(Artifact.org_id == principal.org_id, Artifact.artifact_id == pid)
-            ).scalar_one_or_none()
-            if part_art is not None:
-                prev = _get_latest_revision(db, part_art)
-                rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot)
-                body = rep.body or make_box_body(pid, "f0", 100.0, 50.0, 10.0)
-            else:
-                body = make_box_body(pid, "f0", 100.0, 50.0, 10.0)
-            m = tessellate_body(body)
-            meshes[pid] = (
+        pid = str(o["partId"])
+        prev_no = int(o.get("partRev", 1))
+        cache_key = (pid, prev_no)
+        if cache_key not in meshes:
+            part_art, prev = _load_part_revision_or_404(db, principal, pid, prev_no)
+            rep = _rebuild_from_snapshot(part_art.artifact_id, prev.snapshot, rev=prev.rev)
+            if rep.body is None:
+                raise ProblemError(
+                    409,
+                    "PART_BODY_INVALID",
+                    "Referenced part body invalid",
+                    f"Cannot build '{pid}@{prev_no}' for section.",
+                    "Resolve broken references on the part revision.",
+                    trace_id=principal.trace_id,
+                )
+            m = tessellate_body(rep.body)
+            meshes[cache_key] = (
                 np.array(m["vertices"], dtype=float).reshape(-1, 3),
                 np.array(m["indices"], dtype=np.int32),
             )
 
     prepared = []
     for o in occs_raw:
-        v, ix = meshes[o["partId"]]
+        pid = str(o["partId"])
+        prev_no = int(o.get("partRev", 1))
+        v, ix = meshes[(pid, prev_no)]
         tf = RigidTransform.from_dict(o.get("transform")).to_matrix()
         prepared.append({
             "occurrenceId": o["occurrenceId"],
-            "partId": o["partId"],
+            "partId": pid,
+            "partRev": prev_no,
             "vertices": v,
             "indices": ix,
             "transform": tf,
@@ -1274,11 +1637,11 @@ def api_remote_assist(principal: Principal = Depends(get_principal)) -> dict[str
 
 
 # Optional static frontend hosting for single-container local production preview
-_FRONTEND_DIST = Path("/home/antigravity/OpenSolid/frontend/dist")
+_FRONTEND_DIST = Path(os.environ.get("OPENSOLID_FRONTEND_DIST", str(_REPO_ROOT / "frontend" / "dist")))
 if _FRONTEND_DIST.exists():
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        target = _FRONTEND_DIST / full_path
-        if full_path and target.exists() and target.is_file():
+        target = (_FRONTEND_DIST / full_path).resolve()
+        if full_path and str(target).startswith(str(_FRONTEND_DIST.resolve())) and target.exists() and target.is_file():
             return FileResponse(target)
         return FileResponse(_FRONTEND_DIST / "index.html")

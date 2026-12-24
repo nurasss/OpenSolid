@@ -109,6 +109,7 @@ class Artifact(Base):
     owner_app: Mapped[str] = mapped_column(String(32), nullable=False, default="OpenSolid")
     confirmed_contour_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     confirmed_contour_face_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    confirmed_contour_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

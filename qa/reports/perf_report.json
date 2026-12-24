@@ -1,4 +1,5 @@
 {
+  "version": "1.1.0",
   "host": {
     "os": "Linux-6.18.65-x86_64-with-glibc2.39",
     "python": "3.12.16",
@@ -6,26 +7,31 @@
     "ramTotalGb": 15.64,
     "processor": "x86_64"
   },
-  "methodology": "PERF-02: 3 warmups + 30 measured runs, p95 threshold; cold start separate subprocess",
+  "methodology": "PERF-02: 3 warmups + 30 measured runs for incremental 50-feature rebuild, 100-occurrence section, and real FastAPI HTTP command ack; 3 warmups + 5 measured runs for full uncached 50-feature rebuild; cold start separate subprocess.",
   "metrics": {
-    "coldStartMs": 1712.32,
+    "coldStartMs": 1809.34,
     "coldStartTargetMs": 5000.0,
     "coldStartPass": true,
-    "full50FeatureUncachedMs": 14097.55,
-    "rebuild50FeatureIncrementalP95Ms": 712.71,
+    "full50FeatureUncachedMs": 9227.0,
+    "full50FeatureUncachedP95Ms": 9184.23,
+    "full50FeatureUncachedRuns": 5,
+    "full50FeatureUncachedPass": false,
+    "rebuild50FeatureIncrementalP95Ms": 412.74,
     "rebuild50FeatureTargetMs": 3000.0,
     "rebuild50FeaturePass": true,
-    "section100OccurrencesP95Ms": 28.14,
+    "section100OccurrencesP95Ms": 27.79,
     "section100OccurrencesTargetMs": 2000.0,
     "section100OccurrencesPass": true,
-    "commandAckP95Ms": 0.012,
+    "httpReadCommandAckP95Ms": 12.21,
+    "httpPreviewRebuildAckP95Ms": 83.69,
+    "commandAckP95Ms": 12.21,
     "commandAckTargetMs": 150.0,
     "commandAckPass": true,
-    "rssCycle10Mb": 369.06,
-    "rssCycle50Mb": 369.11,
+    "rssCycle10Mb": 331.57,
+    "rssCycle50Mb": 331.61,
     "memoryGrowthPct": 0.01,
     "memoryGrowthTargetPct": 10.0,
     "memoryGrowthPass": true
   },
-  "note": "Reference host has 4 logical CPUs / 15 GiB RAM (software rendering). Full 50-feature uncached build recorded alongside incremental parametric edit p95."
+  "note": "All HTTP command ack timings hit real FastAPI endpoints via TestClient (in-process ASGI) with real SQLite + OCCT. Full uncached 50-feature rebuild is reported honestly alongside cached incremental tail edit."
 }

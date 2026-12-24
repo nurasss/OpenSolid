@@ -24,14 +24,64 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
 }
 
 
-def compute_geometry_hash(metrics: dict[str, Any]) -> str:
-    payload = {
+IMMUTABLE_STATUSES: frozenset[str] = frozenset({"in_review", "approved", "published", "archived"})
+
+
+def _normalize_feature_for_hash(feat: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "featureId": feat.get("featureId"),
+        "kind": feat.get("kind"),
+        "parentIds": feat.get("parentIds", []),
+        "sketchId": feat.get("sketchId"),
+        "parameters": feat.get("parameters", {}),
+        "unit": feat.get("unit", "mm"),
+    }
+
+
+def compute_geometry_hash(
+    metrics: dict[str, Any],
+    snapshot: dict[str, Any] | None = None,
+    face_loops: dict[str, Any] | None = None,
+    rev: int | None = None,
+) -> str:
+    """Compute a strict geometric + topological hash for contour confirmation (SLD-S03, X32).
+
+    Includes volume, surface area, face count, closedness, per-face centroids/normals/areas/loops,
+    feature parameters (e.g. hole coordinates!), and optional exact loop coordinates / thickness / units.
+    """
+    faces_norm = sorted(
+        (
+            {
+                "ref": f.get("topoRef", {}).get("canonical", "") if isinstance(f.get("topoRef"), dict) else str(f.get("topoRef", "")),
+                "isPlanar": bool(f.get("isPlanar", False)),
+                "loopCount": int(f.get("loopCount", 0)),
+                "areaMm2": round(float(f.get("areaMm2", 0.0)), 3),
+                "normal": [round(float(x), 4) for x in f.get("normal", [0, 0, 0])],
+                "centroid": [round(float(x), 3) for x in f.get("centroid", [0, 0, 0])],
+            }
+            for f in metrics.get("faces", [])
+        ),
+        key=lambda item: item["ref"],
+    )
+    payload: dict[str, Any] = {
         "volumeMm3": round(float(metrics.get("volumeMm3", 0.0)), 3),
         "surfaceAreaMm2": round(float(metrics.get("surfaceAreaMm2", 0.0)), 3),
         "faceCount": metrics.get("faceCount", 0),
         "isClosed": metrics.get("isClosed", False),
+        "faces": faces_norm,
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+    if snapshot is not None and snapshot.get("features") is not None:
+        payload["features"] = [_normalize_feature_for_hash(f) for f in snapshot.get("features", [])]
+    if face_loops is not None:
+        payload["faceLoops"] = {
+            "rev": rev,
+            "faceRef": face_loops.get("faceRef"),
+            "thicknessMm": round(float(face_loops.get("thicknessMm", 0.0)), 3),
+            "units": face_loops.get("units", "mm"),
+            "outerLoop": face_loops.get("outerLoop", []),
+            "innerLoops": face_loops.get("innerLoops", []),
+        }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:32]
 
 
 def transition_revision_status(

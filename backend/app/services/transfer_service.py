@@ -236,6 +236,153 @@ def _normalize_route_payload(
     return payload
 
 
+def _norm_pt(pt: Any) -> tuple[float, float]:
+    if isinstance(pt, dict):
+        return (round(float(pt["x"]), 2), round(float(pt["y"]), 2))
+    return (round(float(pt[0]), 2), round(float(pt[1]), 2))
+
+
+def _canonical_loop_key(loop: list[Any]) -> tuple[tuple[float, float], ...]:
+    pts = [_norm_pt(p) for p in loop]
+    if not pts:
+        return ()
+    # Remove duplicate closing point if present
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    return tuple(sorted(pts))
+
+
+def _loops_match(expected_loop: list[Any], submitted_loop: list[Any], tol: float = 0.05) -> bool:
+    exp = _canonical_loop_key(expected_loop)
+    sub = _canonical_loop_key(submitted_loop)
+    if len(exp) != len(sub):
+        return False
+    return all(abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol for a, b in zip(exp, sub, strict=True))
+
+
+def _loop_sets_match(expected_list: list[list[Any]], submitted_list: list[list[Any]], tol: float = 0.05) -> bool:
+    if len(expected_list) != len(submitted_list):
+        return False
+    exp_sorted = sorted(_canonical_loop_key(lp) for lp in expected_list)
+    sub_sorted = sorted(_canonical_loop_key(lp) for lp in submitted_list)
+    for e_lp, s_lp in zip(exp_sorted, sub_sorted, strict=True):
+        if len(e_lp) != len(s_lp):
+            return False
+        if not all(abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol for a, b in zip(e_lp, s_lp, strict=True)):
+            return False
+    return True
+
+
+def _validate_x32_against_confirmed_body(
+    db: Session,
+    art: Artifact,
+    src_rev: int,
+    payload: dict[str, Any],
+    trace_id: str,
+) -> dict[str, Any]:
+    """Verify X32 FaceLoops payload matches the exact confirmed planar contour of (art, src_rev)."""
+    from app.cad.exchange_io import extract_face_loops
+    from app.cad.rebuild_engine import Feature, PartRebuildCache, rebuild_part
+    from app.cad.topo_naming import TopoRef
+
+    rev_row = db.execute(
+        select(Revision).where(
+            Revision.artifact_id == art.artifact_id,
+            Revision.rev == src_rev,
+        )
+    ).scalar_one_or_none()
+    if rev_row is None:
+        raise ProblemError(
+            404,
+            "REVISION_NOT_FOUND",
+            "Source revision not found",
+            f"Revision {src_rev} does not exist for '{art.artifact_id}'.",
+            "Submit an existing revision number.",
+            trace_id=trace_id,
+        )
+    if rev_row.release_blocked:
+        raise ProblemError(
+            409,
+            "RELEASE_BLOCKED",
+            "Cannot release contour from unverified geometry",
+            "Source part has broken or split face references blocking release.",
+            "Rebind the support face, rebuild, and re-confirm contour before exporting X32.",
+            trace_id=trace_id,
+        )
+    req_hash = payload.get("contourHash")
+    if art.confirmed_contour_hash != rev_row.geometry_hash or not art.confirmed_contour_hash:
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "Flat contour not confirmed for current revision",
+            "Contour must be re-confirmed after any geometry change before releasing to OpenLaser.",
+            "Confirm the selected planar face contour and retry X32 release.",
+            trace_id=trace_id,
+        )
+    if req_hash and req_hash != art.confirmed_contour_hash:
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "Submitted contour hash does not match confirmed revision",
+            f"Expected contourHash '{art.confirmed_contour_hash}', got '{req_hash}'.",
+            "Re-confirm the planar contour and submit its fresh geometryHash.",
+            trace_id=trace_id,
+        )
+
+    # Check units if supplied
+    sub_units = str(payload.get("units", "mm")).strip().lower()
+    if sub_units != "mm":
+        raise ProblemError(
+            422,
+            "INVALID_UNIT",
+            "X32 contour units must be mm",
+            f"Expected 'mm', got '{sub_units}'.",
+            "Convert contour geometry to millimeters before releasing to OpenLaser.",
+            trace_id=trace_id,
+        )
+
+    # Rebuild exact source revision body & extract verified loops
+    expected_loops = art.confirmed_contour_data
+    if expected_loops is None or int(expected_loops.get("rev", -1)) != src_rev:
+        feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+        rep = rebuild_part(feats, cache=PartRebuildCache())
+        if rep.body is None:
+            raise ProblemError(409, "RELEASE_BLOCKED", "Source body unavailable", "Cannot rebuild body.", "Fix features.", trace_id=trace_id)
+        if art.confirmed_contour_face_ref:
+            parts = art.confirmed_contour_face_ref.split(":", 2)
+            tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
+        else:
+            top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
+            if top is None:
+                raise ProblemError(422, "NON_PLANAR_FACE", "No planar face found", "Select a planar face.", "Confirm a planar face.", trace_id=trace_id)
+            tref = top.topo_ref
+        expected_loops = extract_face_loops(rep.body, tref)
+
+    mismatches: list[str] = []
+    if not payload.get("isPlanar", True):
+        mismatches.append("isPlanar must be true")
+    exp_thick = float(expected_loops.get("thicknessMm", 0.0))
+    sub_thick = float(payload.get("thicknessMm", -1.0))
+    if abs(sub_thick - exp_thick) > 0.01:
+        mismatches.append(f"thicknessMm mismatch (submitted {sub_thick}, confirmed {exp_thick})")
+    if not _loops_match(expected_loops.get("outerLoop", []), payload.get("outerLoop", [])):
+        mismatches.append("outerLoop coordinates do not match confirmed planar face")
+    if not _loop_sets_match(expected_loops.get("innerLoops", []), payload.get("innerLoops", [])):
+        mismatches.append("innerLoops coordinates do not match confirmed planar face")
+
+    if mismatches:
+        raise ProblemError(
+            422,
+            "CONTOUR_PAYLOAD_MISMATCH",
+            "X32 contour payload does not match confirmed part geometry",
+            "; ".join(mismatches),
+            "Submit the exact confirmed outerLoop, innerLoops, thicknessMm, and units from GET /v1/parts/{id}/face-loops.",
+            trace_id=trace_id,
+            diagnostics={"expectedThicknessMm": exp_thick, "submittedThicknessMm": sub_thick, "mismatches": mismatches},
+        )
+    return expected_loops
+
+
 def propose_transfer(
     db: Session,
     principal: Principal,
@@ -290,34 +437,9 @@ def propose_transfer(
         )
     is_stale = target_art is not None and src_rev < target_art.current_rev
 
-    # For X32 release: block if geometry hash / contour is not confirmed on existing OpenSolid artifact
+    # For X32 release: strictly verify contour confirmation AND exact loops/thickness/units match!
     if route_id == "X32" and target_art is not None:
-        latest_rev = db.execute(
-            select(Revision).where(
-                Revision.artifact_id == target_art.artifact_id,
-                Revision.rev == src_rev,
-            )
-        ).scalar_one_or_none()
-        if latest_rev is not None and latest_rev.release_blocked:
-            raise ProblemError(
-                409,
-                "RELEASE_BLOCKED",
-                "Cannot release contour from unverified geometry",
-                "Source part has broken or split face references blocking release.",
-                "Rebind the support face, rebuild, and re-confirm contour before exporting X32.",
-                trace_id=principal.trace_id,
-            )
-        req_hash = envelope["payload"].get("contourHash")
-        if latest_rev is not None and target_art.confirmed_contour_hash != latest_rev.geometry_hash:
-            if not req_hash or req_hash != target_art.confirmed_contour_hash:
-                raise ProblemError(
-                    409,
-                    "CONTOUR_UNCONFIRMED",
-                    "Flat contour not confirmed for current revision",
-                    "Contour must be re-confirmed after any geometry change before releasing to OpenLaser.",
-                    "Confirm the selected planar face contour and retry X32 release.",
-                    trace_id=principal.trace_id,
-                )
+        _validate_x32_against_confirmed_body(db, target_art, src_rev, envelope["payload"], principal.trace_id)
 
     norm_payload = _normalize_route_payload(route_id, envelope["payload"], principal.trace_id)
 
@@ -406,6 +528,17 @@ def accept_transfer(
             "Re-propose the exchange against the latest revision.",
             trace_id=principal.trace_id,
         )
+
+    # Defense-in-depth: re-verify X32 contour matches current confirmed body at accept time
+    if tr.route_id == "X32":
+        src_art = db.execute(
+            select(Artifact).where(
+                Artifact.org_id == principal.org_id,
+                Artifact.artifact_id == tr.source_artifact_id,
+            )
+        ).scalar_one_or_none()
+        if src_art is not None:
+            _validate_x32_against_confirmed_body(db, src_art, tr.source_rev, tr.payload, principal.trace_id)
 
     result_ref: dict[str, Any] = {
         "routeId": tr.route_id,
