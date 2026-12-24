@@ -21,7 +21,14 @@ Always run Alembic from `backend/`:
 cd backend
 PYTHONPATH=. ../.venv/bin/alembic -c alembic.ini upgrade head
 ```
-Revisions: `0001_initial_schema` -> `0002_v1_1_contour_data`.
+Revisions: `0001_initial_schema` -> `0002_v1_1_contour_data` -> `0003_v1_2_schema_upgrade` -> `0004_conflict_context`.
+
+### Проверка баз, прошедших миграцию 0003
+Ранние сборки 0003 (1.2.0-rc1, rc2) могли заменить связь `occ_4` в изменённой сборке `asm_plates_01`. Перед выпуском проверьте копию базы или базу остановленного сервера:
+```bash
+.venv/bin/python scripts/diagnose_0003.py sqlite:////path/to/opensolid.db
+```
+Скрипт только читает. Код `0`: подозрительных связей нет. Код `1`: нужна ручная проверка, ревизии указаны в `warnings`, порядок действий в `operatorActions`. Код `2`: проверка не выполнена, считать базу проверенной нельзя.
 
 ## Targets (`OPS-12`)
 - **RPO**: ≤ 15 minutes (continuous WAL archiving + frequent snapshots).
