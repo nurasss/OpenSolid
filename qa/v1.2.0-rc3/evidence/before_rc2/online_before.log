@@ -1,0 +1,16 @@
+=== BEFORE REPRO ON RC2 (7faf273f7d047623ed25b2c9eab133b08524f4b1) ===
+=== COMMAND: /home/antigravity/OpenSolid/.venv/bin/python /home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc2_review/review-rc2/tests/online.py ===
+=== STARTED_UTC: 2026-12-24T18:09:58Z ===
+=== OUTPUT ===
+Before, plate 01 and plate 02 (mm3) [48000.0, 57600.0]
+Newer revision 2 saved at height 13 [62400.0, 57600.0]
+Online save 200 preconditions [('if-match', None), ('x-snapshot-version', None), ('idempotency-key', None)]
+After online edit: rev 2 volume 67200.0 queue Очередь: 0
+Traceback (most recent call last):
+  File "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc2_review/review-rc2/tests/online.py", line 51, in <module>
+    assert doc["metrics"]["volumeMm3"]==62400, "Stale open tab replaced newer draft without conflict resolution"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Stale open tab replaced newer draft without conflict resolution
+
+=== FINISHED_UTC: 2026-12-24T18:10:15Z ===
+=== EXIT_CODE: 1 ===
