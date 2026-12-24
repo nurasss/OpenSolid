@@ -887,20 +887,20 @@ def api_rebuild_part(
     preview_only = bool(payload.get("preview", False))
 
     scope = f"POST:/v1/parts/{artifact_id}/rebuild"
-    fingerprint = compute_semantic_fingerprint(
-        {
-            "artifactId": artifact_id,
-            "features": raw_features,
-            "sketches": payload.get("sketches"),
-            "expectedRev": payload.get("expectedRev"),
-            "expectedSnapshotVersion": payload.get("expectedSnapshotVersion"),
-        }
-    )
+    request_semantics: dict[str, Any] = {
+        "artifactId": artifact_id,
+        "sketches": payload.get("sketches"),
+        "expectedRev": payload.get("expectedRev"),
+        "expectedSnapshotVersion": payload.get("expectedSnapshotVersion"),
+    }
+    # Omitted features stay omitted: the stored ones may change between a request and its retry
+    if "features" in payload:
+        request_semantics["features"] = raw_features
+    fingerprint = compute_semantic_fingerprint(request_semantics)
 
     if not preview_only:
-        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
-
-        # 1. Idempotency check BEFORE precondition check (SYNC-12)
+        # 1. Idempotency check BEFORE the immutability and precondition checks (SYNC-12): replaying
+        #    a completed operation writes nothing, whatever happened to the revision since
         if idempotency_key:
             replayed = check_idempotency(
                 db, principal.org_id, scope, idempotency_key, fingerprint, principal.trace_id
@@ -909,7 +909,10 @@ def api_rebuild_part(
                 _code, body = replayed
                 return {**body, "replayed": True}
 
-        # 2. Check expected revision and snapshot version (headers OR body fields)
+        # 2. A new operation must not touch an immutable revision
+        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
+
+        # 3. Check expected revision and snapshot version (headers OR body fields)
         expected_rev, expected_ver = _parse_preconditions(principal, if_match, x_snapshot_version, payload)
         if (expected_rev is not None and expected_rev != art.current_rev) or (
             expected_ver is not None and expected_ver != snapshot_version_of(art)
@@ -956,6 +959,14 @@ def api_rebuild_part(
             raise _edit_conflict_problem(
                 db, principal, artifact_id, observed_rev, observed_ver, payload
             ) from exc
+        # A status change does not move the snapshot version, so it may have been committed since the
+        # first check. The claim now holds the artifact row that every status change has to update.
+        db.refresh(rev_row, ["status"])
+        try:
+            _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebuild")
+        except ProblemError:
+            db.rollback()
+            raise
         rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
         resp["snapshotVersion"] = new_snap_ver
