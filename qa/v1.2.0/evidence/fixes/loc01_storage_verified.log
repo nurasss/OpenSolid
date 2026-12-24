@@ -1,0 +1,4 @@
+rustc --edition=2021 --test storage_test.rs: 5 passed; 0 failed in 0.06s
+failed_queue_write_keeps_previous_document: Err(NotADirectory), doc stayed {"rev":1}, queue exists false
+journal_recovery_rolls_forward_interrupted_commit: ok
+cargo test --lib (src-tauri): 4 passed; 0 failed

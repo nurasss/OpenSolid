@@ -1,0 +1,4 @@
+test_followup.py: 3 passed in 6.60s (202 -> completed, currentRev=2, rev=2 -> 57600 mm3, rev=1 -> 48000 mm3)
+test_v1_2_regressions.py: 5 passed in 2.07s (JOB-03 PRECONDITION_FAILED & FORBIDDEN paths verified)
+PostgreSQL 16.16 live test: alembic upgrade 0001->0002->0003 OK; /readyz db=ok; two-worker race [True, False] -> 1 rev (57600 mm3), 1 outbox event
+pg_dump -Fc -> ops/restore_verify.sh live replay into opensolid_verify: projects=1, artifacts=3, revisions=5 OK

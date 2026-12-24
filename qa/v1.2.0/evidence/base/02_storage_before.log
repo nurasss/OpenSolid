@@ -1,0 +1,20 @@
+
+running 3 tests
+commit result Err(Os { code: 17, kind: AlreadyExists, message: "File exists" }), persisted document {"rev":2}, queue exists false
+
+thread 'failed_queue_write_keeps_previous_document' (90016) panicked at /tmp/tmp.Ns3GGyzgWC/storage_test.rs:20:5:
+assertion `left == right` failed
+  left: "{\"rev\":2}"
+ right: "{\"rev\":1}"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test failed_queue_write_keeps_previous_document ... FAILED
+test local_store::tests::atomic_write_preserves_and_replaces ... ok
+test local_store::tests::commit_transaction_persists_snapshot_and_outbox ... ok
+
+failures:
+
+failures:
+    failed_queue_write_keeps_previous_document
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+

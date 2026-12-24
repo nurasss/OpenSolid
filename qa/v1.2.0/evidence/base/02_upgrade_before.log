@@ -1,0 +1,23 @@
+Baseline
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial_schema, Initial tenant-scoped OpenSolid schema (SQLite & PostgreSQL).
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+BOM 200 None [('part_plate_01', 1), ('part_plate_01', 2)]
+After upgrade
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade 0001_initial_schema -> 0002_v1_1_contour_data, Add confirmed_contour_data JSON column to artifacts for exact X32 verification (v1.1).
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+Traceback (most recent call last):
+  File "<string>", line 7, in <module>
+AssertionError
+BOM 404 PART_REVISION_NOT_FOUND []
+Traceback (most recent call last):
+  File "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/v1_2/review-v11/review-v11/upgrade.py", line 12, in <module>
+    subprocess.run([sys.executable,"-c",'''
+  File "/opt/pyenv/versions/3.12.16/lib/python3.12/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['/home/antigravity/OpenSolid/.venv/bin/python', '-c', '\nfrom app.main import app\nfrom fastapi.testclient import TestClient\nwith TestClient(app) as c:\n    r=c.get("/v1/assemblies/asm_plates_01/bom")\n    print("BOM",r.status_code,r.json().get("code"),[(o["partId"],o["partRev"]) for o in r.json().get("lines",[])])\n    assert r.status_code==200\n']' returned non-zero exit status 1.

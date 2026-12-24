@@ -1,0 +1,5 @@
+offline_switch.py PASSED after fix:
+Before [48000.0, 57600.0]
+Queued height 14 mm for plate 01 -> selected plate 02 -> resumed sync
+Sync request /parts/part_plate_01/rebuild 200
+After [67200.0, 57600.0] expected [67200, 57600]

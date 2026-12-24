@@ -1,0 +1,19 @@
+operation completed {'artifactId': 'part_plate_01', 'rev': 2, 'status': 'committed'} currentRev 1 GET rev=2 HTTP 404
+Fsame part revs 1 and 2, cut at z=11 ['occ_4']
+.X32 proposal on 10 mm, changed to 12 mm before acceptance 409 CONTOUR_UNCONFIRMED
+.
+=================================== FAILURES ===================================
+____________________ test_background_save_persists_revision ____________________
+../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/v1_2/review-v11/review-v11/test_followup.py:46: in test_background_save_persists_revision
+    assert rev2.status_code==200
+E   assert 404 == 200
+E    +  where 404 = <Response [404 Not Found]>.status_code
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/v1_2/review-v11/review-v11/test_followup.py::test_background_save_persists_revision
+1 failed, 2 passed, 1 warning in 14.33s

@@ -1,0 +1,3 @@
+article,materialCode,partRev,quantity,unitVolumeMm3,totalMassKg,hiddenCount,occurrenceIds
+PLT-100x50,STEEL_S235,1,3,48000.0,1.1304,1,occ_1;occ_2;occ_3
+PLT-100x50,STEEL_S235,2,1,57600.0,0.45216,0,occ_4

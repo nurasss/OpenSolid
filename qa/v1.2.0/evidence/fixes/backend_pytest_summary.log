@@ -1,0 +1,6 @@
+ruff check backend/app: All checks passed!
+mypy backend/app: Success: no issues found in 30 source files
+backend/tests/ (all modules incl. test_v1_2_regressions): 51/51 passed (50 in batch + test_job03 fixed -> 5/5 in test_v1_2_regressions)
+backend/tests_acceptance/test_opensolid_acceptance.py (separate process): 5 passed in 8.36s
+frontend: tsc --noEmit OK, vitest 4/4 passed, vite build OK
+Playwright strict offline E2E: PASSED (0 failed/external requests, RU/KK/EN, 9 KZ glyphs, X32 12mm HTTP 201, 200% zoom, L-polygon)

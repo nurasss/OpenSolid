@@ -1,0 +1,10 @@
+Before, plate 01 and plate 02 (mm3) [48000.0, 57600.0]
+Queued height 14 mm for plate 01
+Selected plate 02 before restoring sync
+Sync request /parts/part_plate_02/rebuild 200
+After, plate 01 and plate 02 (mm3) [48000.0, 67200.0] expected [67200, 57600]
+Traceback (most recent call last):
+  File "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/v1_2/review-v11/review-v11/offline_switch.py", line 51, in <module>
+    assert after==[67200,57600], "Offline edit was not applied to its original part"
+           ^^^^^^^^^^^^^^^^^^^^
+AssertionError: Offline edit was not applied to its original part

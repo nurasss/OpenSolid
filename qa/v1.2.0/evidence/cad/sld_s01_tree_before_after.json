@@ -1,0 +1,185 @@
+{
+  "before": [
+    {
+      "featureId": "f_base",
+      "kind": "extrude",
+      "parentIds": [],
+      "sketchId": "sk_base",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 100.0,
+          "height": 50.0
+        },
+        "distance": 10.0
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_base",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_cut_1",
+      "kind": "cut",
+      "parentIds": [
+        "f_base"
+      ],
+      "sketchId": "sk_cut_1",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 20.0,
+          "y": 20.0,
+          "width": 10.0,
+          "height": 10.0
+        },
+        "throughAll": true
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_cut_1",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_cut_2",
+      "kind": "cut",
+      "parentIds": [
+        "f_cut_1"
+      ],
+      "sketchId": "sk_cut_2",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 70.0,
+          "y": 20.0,
+          "width": 10.0,
+          "height": 10.0
+        },
+        "throughAll": true
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_cut_2",
+      "state": "VALID",
+      "diagnostics": null
+    }
+  ],
+  "afterN01Rebind": [
+    {
+      "featureId": "f_base",
+      "kind": "extrude",
+      "parentIds": [],
+      "sketchId": "sk_base",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 100.0,
+          "height": 50.0
+        },
+        "distance": 10.0
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_base",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_cut_1",
+      "kind": "cut",
+      "parentIds": [
+        "f_base"
+      ],
+      "sketchId": "sk_cut_1",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 20.0,
+          "y": 20.0,
+          "width": 10.0,
+          "height": 10.0
+        },
+        "throughAll": true
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_cut_1",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_cut_2",
+      "kind": "cut",
+      "parentIds": [
+        "f_cut_1"
+      ],
+      "sketchId": "sk_cut_2",
+      "parameters": {
+        "profile": {
+          "kind": "rect",
+          "x": 70.0,
+          "y": 20.0,
+          "width": 10.0,
+          "height": 10.0
+        },
+        "throughAll": true
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_cut_2",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_split",
+      "kind": "face_split",
+      "parentIds": [
+        "f_cut_2"
+      ],
+      "sketchId": null,
+      "parameters": {
+        "targetFaceRef": {
+          "featureId": "f_base",
+          "localKey": "top",
+          "entityType": "face",
+          "canonical": "f_base:face:top"
+        },
+        "splitOrigin": [
+          50,
+          25,
+          5
+        ],
+        "splitNormal": [
+          1,
+          0,
+          0
+        ]
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_split",
+      "state": "VALID",
+      "diagnostics": null
+    },
+    {
+      "featureId": "f_chamfer",
+      "kind": "chamfer",
+      "parentIds": [
+        "f_split"
+      ],
+      "sketchId": null,
+      "parameters": {
+        "distance": 1.0,
+        "targetFaceRef": {
+          "featureId": "f_split",
+          "localKey": "top_split_0",
+          "entityType": "face",
+          "canonical": "f_split:face:top_split_0"
+        }
+      },
+      "unit": "mm",
+      "resultBodyId": "body_f_chamfer",
+      "state": "VALID",
+      "diagnostics": null
+    }
+  ]
+}

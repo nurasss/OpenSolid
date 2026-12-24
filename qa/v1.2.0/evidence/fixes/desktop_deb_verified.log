@@ -1,0 +1,3 @@
+Tauri v2 release binary opensolid-desktop 1.2.0 (11M, journalRecoveryReady=true, localStoreReady=true)
+Ubuntu 24.04 x64 .deb built via scripts/build_deb.sh: dist/opensolid-desktop_1.2.0_amd64.deb (2308522 bytes, clean, no __pycache__)
+Source archive: dist/opensolid-1.2.0-source.tar.gz

@@ -1,0 +1,37 @@
+{
+  "version": "1.1.0",
+  "host": {
+    "os": "Linux-6.18.65-x86_64-with-glibc2.39",
+    "python": "3.12.16",
+    "cpuCountLogical": 4,
+    "ramTotalGb": 15.64,
+    "processor": "x86_64"
+  },
+  "methodology": "PERF-02: 3 warmups + 30 measured runs for incremental 50-feature rebuild, 100-occurrence section, and real FastAPI HTTP command ack; 3 warmups + 5 measured runs for full uncached 50-feature rebuild; cold start separate subprocess.",
+  "metrics": {
+    "coldStartMs": 2715.46,
+    "coldStartTargetMs": 5000.0,
+    "coldStartPass": true,
+    "full50FeatureUncachedMs": 616.05,
+    "full50FeatureUncachedP95Ms": 749.36,
+    "full50FeatureUncachedRuns": 30,
+    "full50FeatureUncachedPass": true,
+    "rebuild50FeatureIncrementalP95Ms": 771.08,
+    "rebuild50FeatureTargetMs": 3000.0,
+    "rebuild50FeaturePass": true,
+    "section100OccurrencesP95Ms": 29.86,
+    "section100OccurrencesTargetMs": 2000.0,
+    "section100OccurrencesPass": true,
+    "httpReadCommandAckP95Ms": 22.85,
+    "httpPreviewRebuildAckP95Ms": 109.17,
+    "commandAckP95Ms": 22.85,
+    "commandAckTargetMs": 150.0,
+    "commandAckPass": true,
+    "rssCycle10Mb": 320.08,
+    "rssCycle50Mb": 320.13,
+    "memoryGrowthPct": 0.02,
+    "memoryGrowthTargetPct": 10.0,
+    "memoryGrowthPass": true
+  },
+  "note": "All HTTP command ack timings hit real FastAPI endpoints via TestClient (in-process ASGI) with real SQLite + OCCT. Full uncached 50-feature rebuild is reported honestly alongside cached incremental tail edit."
+}

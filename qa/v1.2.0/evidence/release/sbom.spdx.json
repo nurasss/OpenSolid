@@ -1,0 +1,1065 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "OpenSolid-1.2.0",
+  "documentNamespace": "https://opensolid.nuraslabs.local/spdx/86f360e7-92d0-46bd-bd1a-407ef3260be6",
+  "creationInfo": {
+    "created": "2026-12-24T12:54:35.596869Z",
+    "creators": [
+      "Tool: opensolid-generate_sbom.py"
+    ]
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Py-alembic-1.20.1",
+      "name": "alembic",
+      "versionInfo": "1.20.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/alembic@1.20.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-annotateddoc-0.0.7",
+      "name": "annotated-doc",
+      "versionInfo": "0.0.7",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/annotated-doc@0.0.7"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-annotatedtypes-0.8.0",
+      "name": "annotated-types",
+      "versionInfo": "0.8.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/annotated-types@0.8.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-anyio-4.16.0",
+      "name": "anyio",
+      "versionInfo": "4.16.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/anyio@4.16.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-astserialize-0.13.1",
+      "name": "ast_serialize",
+      "versionInfo": "0.13.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/ast_serialize@0.13.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-cadqueryocp-8.0.1.1.0",
+      "name": "cadquery-ocp",
+      "versionInfo": "8.0.1.1.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cadquery-ocp@8.0.1.1.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-cadqueryocpproxy-8.0.1.1.0",
+      "name": "cadquery-ocp-proxy",
+      "versionInfo": "8.0.1.1.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cadquery-ocp-proxy@8.0.1.1.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-certifi-2026.11.20",
+      "name": "certifi",
+      "versionInfo": "2026.11.20",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/certifi@2026.11.20"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-cffi-2.1.1",
+      "name": "cffi",
+      "versionInfo": "2.1.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cffi@2.1.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-click-8.5.1",
+      "name": "click",
+      "versionInfo": "8.5.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/click@8.5.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-contourpy-1.4.0",
+      "name": "contourpy",
+      "versionInfo": "1.4.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/contourpy@1.4.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-cryptography-51.0.1",
+      "name": "cryptography",
+      "versionInfo": "51.0.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cryptography@51.0.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-cycler-0.12.1",
+      "name": "cycler",
+      "versionInfo": "0.12.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cycler@0.12.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-ezdxf-1.4.5",
+      "name": "ezdxf",
+      "versionInfo": "1.4.5",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/ezdxf@1.4.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-fastapi-0.168.4",
+      "name": "fastapi",
+      "versionInfo": "0.168.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/fastapi@0.168.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-fonttools-4.69.1",
+      "name": "fonttools",
+      "versionInfo": "4.69.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/fonttools@4.69.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-greenlet-3.5.6",
+      "name": "greenlet",
+      "versionInfo": "3.5.6",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/greenlet@3.5.6"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-h11-0.16.0",
+      "name": "h11",
+      "versionInfo": "0.16.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/h11@0.16.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-httpcore-1.0.9",
+      "name": "httpcore",
+      "versionInfo": "1.0.9",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/httpcore@1.0.9"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-httptools-0.9.0",
+      "name": "httptools",
+      "versionInfo": "0.9.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/httptools@0.9.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-httpx-0.29.0",
+      "name": "httpx",
+      "versionInfo": "0.29.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/httpx@0.29.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-idna-3.22",
+      "name": "idna",
+      "versionInfo": "3.22",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/idna@3.22"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-iniconfig-2.3.1",
+      "name": "iniconfig",
+      "versionInfo": "2.3.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/iniconfig@2.3.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-kiwisolver-1.5.1",
+      "name": "kiwisolver",
+      "versionInfo": "1.5.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/kiwisolver@1.5.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-librt-0.17.0",
+      "name": "librt",
+      "versionInfo": "0.17.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/librt@0.17.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-Mako-1.4.3",
+      "name": "Mako",
+      "versionInfo": "1.4.3",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/mako@1.4.3"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-MarkupSafe-3.0.4",
+      "name": "MarkupSafe",
+      "versionInfo": "3.0.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/markupsafe@3.0.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-matplotlib-3.11.2",
+      "name": "matplotlib",
+      "versionInfo": "3.11.2",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/matplotlib@3.11.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-mypy-2.5.0",
+      "name": "mypy",
+      "versionInfo": "2.5.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/mypy@2.5.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-mypyextensions-1.2.0",
+      "name": "mypy_extensions",
+      "versionInfo": "1.2.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/mypy_extensions@1.2.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-numpy-2.5.5",
+      "name": "numpy",
+      "versionInfo": "2.5.5",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/numpy@2.5.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-opentelemetryapi-1.46.2",
+      "name": "opentelemetry-api",
+      "versionInfo": "1.46.2",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/opentelemetry-api@1.46.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-packaging-26.4",
+      "name": "packaging",
+      "versionInfo": "26.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/packaging@26.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pathspec-1.1.1",
+      "name": "pathspec",
+      "versionInfo": "1.1.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pathspec@1.1.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pillow-13.0.0",
+      "name": "pillow",
+      "versionInfo": "13.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pillow@13.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pip-26.3.1",
+      "name": "pip",
+      "versionInfo": "26.3.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pip@26.3.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-playwright-1.66.1",
+      "name": "playwright",
+      "versionInfo": "1.66.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/playwright@1.66.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pluggy-1.7.0",
+      "name": "pluggy",
+      "versionInfo": "1.7.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pluggy@1.7.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-psutil-7.2.2",
+      "name": "psutil",
+      "versionInfo": "7.2.2",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/psutil@7.2.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-psycopg-3.3.11",
+      "name": "psycopg",
+      "versionInfo": "3.3.11",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/psycopg@3.3.11"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-psycopgbinary-3.3.11",
+      "name": "psycopg-binary",
+      "versionInfo": "3.3.11",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/psycopg-binary@3.3.11"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pycparser-3.12",
+      "name": "pycparser",
+      "versionInfo": "3.12",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pycparser@3.12"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pydantic-2.14.4",
+      "name": "pydantic",
+      "versionInfo": "2.14.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pydantic@2.14.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pydanticcore-2.50.5",
+      "name": "pydantic_core",
+      "versionInfo": "2.50.5",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pydantic_core@2.50.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-Pygments-2.21.1",
+      "name": "Pygments",
+      "versionInfo": "2.21.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pygments@2.21.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pyparsing-3.3.4",
+      "name": "pyparsing",
+      "versionInfo": "3.3.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pyparsing@3.3.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pytest-9.2.0",
+      "name": "pytest",
+      "versionInfo": "9.2.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pytest@9.2.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pythondateutil-4.0.0",
+      "name": "python-dateutil",
+      "versionInfo": "4.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/python-dateutil@4.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pythondotenv-1.2.4",
+      "name": "python-dotenv",
+      "versionInfo": "1.2.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/python-dotenv@1.2.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-pythonmultipart-0.0.37",
+      "name": "python-multipart",
+      "versionInfo": "0.0.37",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/python-multipart@0.0.37"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-PyYAML-6.0.5",
+      "name": "PyYAML",
+      "versionInfo": "6.0.5",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pyyaml@6.0.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-ruff-0.17.8",
+      "name": "ruff",
+      "versionInfo": "0.17.8",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/ruff@0.17.8"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-scipy-1.18.1",
+      "name": "scipy",
+      "versionInfo": "1.18.1",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/scipy@1.18.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-SQLAlchemy-2.1.10",
+      "name": "SQLAlchemy",
+      "versionInfo": "2.1.10",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/sqlalchemy@2.1.10"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-starlette-1.11.2",
+      "name": "starlette",
+      "versionInfo": "1.11.2",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/starlette@1.11.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-typinginspection-0.4.5",
+      "name": "typing-inspection",
+      "versionInfo": "0.4.5",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/typing-inspection@0.4.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-typingextensions-4.16.0",
+      "name": "typing_extensions",
+      "versionInfo": "4.16.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/typing_extensions@4.16.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-tzdata-2026.6",
+      "name": "tzdata",
+      "versionInfo": "2026.6",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/tzdata@2026.6"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-uvicorn-0.58.0",
+      "name": "uvicorn",
+      "versionInfo": "0.58.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/uvicorn@0.58.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-uvloop-0.24.0",
+      "name": "uvloop",
+      "versionInfo": "0.24.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/uvloop@0.24.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-vtk-9.6.2",
+      "name": "vtk",
+      "versionInfo": "9.6.2",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/vtk@9.6.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-watchfiles-1.3.0",
+      "name": "watchfiles",
+      "versionInfo": "1.3.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/watchfiles@1.3.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Py-websockets-17.4",
+      "name": "websockets",
+      "versionInfo": "17.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: PyPI",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/websockets@17.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-lucidereact",
+      "name": "lucide-react",
+      "versionInfo": "^1.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/lucide-react@1.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-react",
+      "name": "react",
+      "versionInfo": "^19.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/react@19.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-reactdom",
+      "name": "react-dom",
+      "versionInfo": "^19.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/react-dom@19.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-three",
+      "name": "three",
+      "versionInfo": "^0.175.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/three@0.175.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-typesreact",
+      "name": "@types/react",
+      "versionInfo": "^19.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/@types/react@19.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-typesreactdom",
+      "name": "@types/react-dom",
+      "versionInfo": "^19.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/@types/react-dom@19.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-typesthree",
+      "name": "@types/three",
+      "versionInfo": "^0.175.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/@types/three@0.175.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-vitejspluginreact",
+      "name": "@vitejs/plugin-react",
+      "versionInfo": "^4.3.4",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/@vitejs/plugin-react@4.3.4"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-jsdom",
+      "name": "jsdom",
+      "versionInfo": "^26.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/jsdom@26.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-typescript",
+      "name": "typescript",
+      "versionInfo": "^5.7.3",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/typescript@5.7.3"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-vite",
+      "name": "vite",
+      "versionInfo": "^6.2.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vite@6.2.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Npm-vitest",
+      "name": "vitest",
+      "versionInfo": "^3.0.0",
+      "downloadLocation": "NOASSERTION",
+      "supplier": "Organization: npm",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/vitest@3.0.0"
+        }
+      ]
+    }
+  ]
+}
