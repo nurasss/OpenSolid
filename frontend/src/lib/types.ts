@@ -262,6 +262,12 @@ export interface OutboxEntry {
   createdAtUtc?: string;
   attempts: number;
   nextRetryAt: number;
+  /** Set by an answer of the server (Retry-After, 429, 5xx): nothing may be sent earlier, even by hand */
+  notBefore?: number;
+  /** Answers like 500, after which repeating is unlikely to help */
+  serverErrors?: number;
+  /** What the server refused with 401; only another sign-in continues the queue */
+  rejectedCredential?: string;
   status: 'pending' | 'sending' | 'paused_auth' | 'stopped_403' | 'needs_resolution' | 'failed';
   lastError?: string;
   /** Server record holding both versions of this edit */

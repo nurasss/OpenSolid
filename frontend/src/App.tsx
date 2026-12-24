@@ -17,6 +17,10 @@ import { DICTS, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
 import type { Snapshot } from './lib/conflictMerge';
 import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './lib/outbox';
+import { OutboxSender, type Outcome } from './lib/outboxSender';
+import { can } from './lib/permissions';
+import { isWaiting } from './lib/retryPolicy';
+import { authFor, type Session } from './lib/session';
 import type {
   ArtifactData,
   AuditItem,
@@ -31,7 +35,7 @@ import type {
   TopoRef,
   TransferItem,
 } from './lib/types';
-import { ConflictPanel } from './components/ConflictPanel';
+import { ConflictPanel, nextAttemptText } from './components/ConflictPanel';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { RebindModal } from './components/RebindModal';
 import { SketchEditor2D } from './components/SketchEditor2D';
@@ -60,9 +64,18 @@ function downloadBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-export function App() {
+/**
+ * `session` is the seam for a sign-in screen, which this client does not have yet. Another user or
+ * organization gets a new workspace, so nothing loaded or queued for the previous one stays on screen.
+ */
+export function App({ session = null }: { session?: Session | null }) {
+  const { orgId, userId } = authFor(session, 'reader');
+  return <Workspace key={JSON.stringify([orgId, userId])} session={session} />;
+}
+
+function Workspace({ session }: { session: Session | null }) {
   const [locale, setLocale] = useState<Locale>('ru');
-  const [role, setRole] = useState<string>('admin');
+  const [chosenRole, setRole] = useState<string>('admin');
   const [units, setUnits] = useState<'mm' | 'cm' | 'm'>('mm');
   const [mode, setMode] = useState<Mode>('solid');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('props');
@@ -98,10 +111,8 @@ export function App() {
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
 
   const dict = DICTS[locale];
-  const auth: ApiAuth = useMemo(
-    () => ({ orgId: 'org_local', userId: 'usr_local_admin', role, canExport: role !== 'reader' }),
-    [role],
-  );
+  const auth: ApiAuth = useMemo(() => authFor(session, chosenRole), [session, chosenRole]);
+  const { role } = auth;
 
   // Edits are written to storage before anything else happens to them (TZ p. 9)
   const editOutbox = useCallback(
@@ -114,15 +125,6 @@ export function App() {
     },
     [dict],
   );
-
-  // Another window of the same profile changed the shared outbox
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === OUTBOX_KEY) setOutbox(loadOutbox());
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
 
   useEffect(() => {
     try {
@@ -143,7 +145,7 @@ export function App() {
     const t = setInterval(() => {
       if (part) {
         try {
-          localStorage.setItem(`opensolid_autosave_${part.artifactId}`, JSON.stringify(part.snapshot));
+          localStorage.setItem(`opensolid_autosave_${auth.orgId}_${auth.userId}_${part.artifactId}`, JSON.stringify(part.snapshot));
           setSaveLabel(dict.labelAutosaved);
         } catch {
           // ignore
@@ -151,7 +153,7 @@ export function App() {
       }
     }, 25000);
     return () => clearInterval(t);
-  }, [part, dict.labelAutosaved]);
+  }, [part, auth, dict.labelAutosaved]);
 
   const handleProblem = useCallback((err: unknown) => {
     if (err instanceof ApiProblemError) {
@@ -187,35 +189,40 @@ export function App() {
     void refreshConflicts();
   }, [refreshConflicts]);
 
+  // The latest choice of the user. A background refresh repeats it and never brings back an older one.
+  const wanted = useRef({ project: '', part: '', asm: '' });
+  const stateRequest = useRef(0);
   const refreshProjectState = useCallback(
     async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
+      const request = ++stateRequest.current;
+      const outdated = () => request !== stateRequest.current;
+      wanted.current = {
+        project: targetProjectId ?? wanted.current.project,
+        part: preferPartId ?? wanted.current.part,
+        asm: preferAsmId ?? wanted.current.asm,
+      };
       try {
         setErrorBanner(null);
         await refreshConflicts();
         let projList = await api.listProjects(auth);
-        if (projList.length === 0) {
+        // Demo data belongs to the local workspace only, never to an organization on a server
+        if (projList.length === 0 && !auth.sessionToken && can(auth, 'edit')) {
           await api.seedDemo(auth, false);
           projList = await api.listProjects(auth);
         }
+        const pid = (projList.find((p) => p.projectId === wanted.current.project) ?? projList[0])?.projectId ?? '';
+        const artList = pid ? await api.listArtifacts(auth, pid) : [];
+        if (outdated()) return;
         setProjects(projList);
-
-        const pid = targetProjectId && projList.some((p) => p.projectId === targetProjectId)
-          ? targetProjectId
-          : (projectId && projList.some((p) => p.projectId === projectId) ? projectId : projList[0].projectId);
         setProjectId(pid);
-
-        const artList = await api.listArtifacts(auth, pid);
         setArtifacts(artList);
 
         const parts = artList.filter((a) => a.kind === 'part');
         const asms = artList.filter((a) => a.kind === 'assembly');
 
-        const selPartId = preferPartId && parts.some((p) => p.artifactId === preferPartId)
-          ? preferPartId
-          : (activePartId && parts.some((p) => p.artifactId === activePartId) ? activePartId : (parts[0]?.artifactId || ''));
-        const selAsmId = preferAsmId && asms.some((a) => a.artifactId === preferAsmId)
-          ? preferAsmId
-          : (activeAsmId && asms.some((a) => a.artifactId === activeAsmId) ? activeAsmId : (asms[0]?.artifactId || ''));
+        const selPartId = (parts.find((p) => p.artifactId === wanted.current.part) ?? parts[0])?.artifactId ?? '';
+        const selAsmId = (asms.find((a) => a.artifactId === wanted.current.asm) ?? asms[0])?.artifactId ?? '';
+        wanted.current = { project: pid, part: selPartId, asm: selAsmId };
 
         setActivePartId(selPartId);
         setActiveAsmId(selAsmId);
@@ -225,6 +232,7 @@ export function App() {
             api.getArtifact(auth, selPartId),
             api.listRevisions(auth, selPartId),
           ]);
+          if (outdated()) return;
           setPart(pData);
           setRevisions(rData);
           const feats = pData.snapshot?.features || [];
@@ -251,6 +259,7 @@ export function App() {
             api.getArtifact(auth, selAsmId),
             api.getBom(auth, selAsmId),
           ]);
+          if (outdated()) return;
           setAsm(aData);
           setOccurrences(aData.snapshot.occurrences || []);
           setBomLines(bData.lines);
@@ -260,132 +269,152 @@ export function App() {
           setBomLines([]);
         }
 
-        setTransfers(await api.listTransfers(auth));
+        const transferList = await api.listTransfers(auth);
+        if (outdated()) return;
+        setTransfers(transferList);
 
         if (role === 'admin' || role === 'auditor') {
           const logs = await api.listAudit(auth);
+          if (outdated()) return;
           setAuditLogs(logs);
         }
         setSaveLabel(dict.labelSaved);
       } catch (err) {
-        handleProblem(err);
+        if (!outdated()) handleProblem(err);
       }
     },
-    [auth, projectId, activePartId, activeAsmId, role, dict.labelSaved, handleProblem, refreshConflicts],
+    [auth, role, dict.labelSaved, handleProblem, refreshConflicts],
   );
 
   useEffect(() => {
     void refreshProjectState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [session]);
 
-  /**
-   * Send one stored edit with its own immutable target and versions (OFF-01..04). The entry leaves the
-   * outbox only after the server accepted it, or, for a direct action, after it refused invalid input.
-   */
-  const sendEntry = useCallback(
-    async (entry: OutboxEntry, direct: boolean): Promise<'saved' | 'conflict' | 'failed'> => {
-      const patch = (p: Partial<OutboxEntry>) =>
-        editOutbox((all) => all.map((e) => (e.id === entry.id ? { ...e, ...p } : e)));
-      const drop = () => editOutbox((all) => all.filter((e) => e.id !== entry.id));
-      try {
-        await api.rebuildPart(auth, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
-          expectedRev: entry.baseRev ?? null,
-          expectedSnapshotVersion: entry.snapshotVersion ?? null,
-          idempotencyKey: entry.idempotencyKey,
-        });
-        drop();
-        return 'saved';
-      } catch (err) {
-        const problem = err instanceof ApiProblemError ? err.problem : null;
-        const lastError = problem ? `${problem.status} ${problem.code}: ${problem.detail}` : String(err);
-        const conflictId = problem?.diagnostics?.conflictId;
-        if (problem?.status === 409 || problem?.status === 412) {
-          patch({
-            status: 'needs_resolution',
-            lastError,
-            conflictId: typeof conflictId === 'string' ? conflictId : undefined,
-          });
-          await refreshProjectState(projectId, activePartId, activeAsmId);
-          setInspectorTab('revs');
-          setErrorBanner({
-            cause: `${problem.code}: ${problem.detail}`,
-            safety: dict.conflict.kept,
-            next: dict.conflict.keptNext,
-          });
-          return 'conflict';
-        }
-        if (problem?.status === 401) {
-          patch({ status: 'paused_auth', lastError });
-        } else if (problem && [400, 403, 404, 422].includes(problem.status)) {
-          // Invalid input is still in front of the user; an edit refused for lack of rights is not
-          if (direct && [400, 422].includes(problem.status)) drop();
-          else patch({ status: problem.status === 403 ? 'stopped_403' : 'needs_resolution', lastError });
-        } else {
-          patch({
-            status: 'pending',
-            attempts: entry.attempts + 1,
-            nextRetryAt: Date.now() + Math.min(300000, 5000 * 2 ** entry.attempts),
-            lastError,
-          });
-        }
-        handleProblem(err);
-        return 'failed';
+  /** What the queue does after each request; the queue itself lives in lib/outboxSender */
+  const handleSettled = async (outcome: Outcome, entry: OutboxEntry, direct: boolean, err?: unknown) => {
+    if (outcome === 'saved') {
+      // A direct edit is refreshed by submitRebuild, which also reports it as done
+      if (!direct) await refreshProjectState();
+      return;
+    }
+    const cause = err instanceof ApiProblemError ? `${err.problem.code}: ${err.problem.detail}` : String(err);
+    if (outcome === 'waiting') {
+      // Later attempts are visible in the queue and must not cover the workspace again
+      if (entry.status === 'paused_auth') {
+        setErrorBanner({ cause, safety: dict.retry.kept, next: dict.retry.session });
+      } else if (direct || entry.attempts === 1) {
+        setErrorBanner({ cause, safety: dict.retry.kept, next: nextAttemptText(entry, dict, locale) });
       }
-    },
-    [auth, editOutbox, refreshProjectState, projectId, activePartId, activeAsmId, handleProblem, dict],
+      return;
+    }
+    if (entry.status === 'needs_resolution' && err instanceof ApiProblemError && [409, 412].includes(err.problem.status)) {
+      setInspectorTab('revs');
+      await refreshProjectState();
+      setErrorBanner({ cause, safety: dict.conflict.kept, next: dict.conflict.keptNext });
+      return;
+    }
+    handleProblem(err);
+  };
+
+  // The queue outlives renders, so it always asks for the current user, role and handlers
+  const live = useRef({ auth, offline, editOutbox, handleSettled });
+  live.current = { auth, offline, editOutbox, handleSettled };
+  const [sender] = useState(
+    () =>
+      new OutboxSender({
+        auth: () => (!live.current.offline && can(live.current.auth, 'edit') ? live.current.auth : null),
+        change: (change) => live.current.editOutbox(change),
+        deliver: (who, entry) =>
+          api.rebuildPart(who, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
+            expectedRev: entry.baseRev ?? null,
+            expectedSnapshotVersion: entry.snapshotVersion ?? null,
+            idempotencyKey: entry.idempotencyKey,
+          }),
+        settled: (...result) => void live.current.handleSettled(...result),
+      }),
   );
+
+  useEffect(() => {
+    sender.start();
+    const onOnline = () => void sender.wake('now');
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      sender.stop();
+    };
+  }, [sender]);
+
+  // Another role or a renewed session
+  useEffect(() => void sender.wake('schedule'), [sender, auth]);
+
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (wasOffline.current && !offline) void sender.wake('now');
+    wasOffline.current = offline;
+  }, [sender, offline]);
+
+  // Another window of the same profile changed the shared outbox
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== OUTBOX_KEY) return;
+      setOutbox(loadOutbox());
+      void sender.wake('schedule');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [sender]);
 
   /** Every edit of a part goes through here: stored first, then sent, never lost on refusal. */
-  const submitRebuild = useCallback(
-    async (
-      target: ArtifactData,
-      features: FeatureItem[],
-      doneMsg: string,
-      sketches?: Record<string, SketchDoc>,
-    ): Promise<boolean> => {
-      const entry = newRebuildEntry(
-        auth,
-        {
-          projectId: target.projectId,
-          artifactId: target.artifactId,
-          baseRev: target.currentRev,
-          snapshotVersion: target.snapshotVersion ?? 1,
-        },
-        sketches ? { features, sketches } : { features },
-        offline ? 'pending' : 'sending',
-      );
-      editOutbox((all) => [...all, entry]);
-      if (offline) {
-        setLastMsg(`${dict.labelOfflineQueue}: +1 (${target.artifactId})`);
-        return false;
-      }
-      if ((await sendEntry(entry, true)) !== 'saved') return false;
-      await refreshProjectState(target.projectId, target.artifactId);
-      setLastMsg(doneMsg);
-      return true;
-    },
-    [auth, offline, editOutbox, sendEntry, refreshProjectState, dict.labelOfflineQueue],
-  );
-
-  // Edits stored by another user are neither sent, shown nor changed
-  const flushing = useRef(false);
-  const flushOutbox = useCallback(async () => {
-    if (offline || flushing.current) return;
-    flushing.current = true;
-    try {
-      const queue = loadOutbox().filter(
-        (e) => isOwnEntry(e, auth) && e.artifactId && ['pending', 'sending', 'paused_auth'].includes(e.status),
-      );
-      let saved = 0;
-      for (const entry of queue) {
-        if ((await sendEntry(entry, false)) === 'saved') saved += 1;
-      }
-      if (saved === queue.length && saved > 0) await refreshProjectState(projectId, activePartId, activeAsmId);
-    } finally {
-      flushing.current = false;
+  const submitRebuild = async (
+    target: ArtifactData,
+    features: FeatureItem[],
+    doneMsg: string,
+    sketches?: Record<string, SketchDoc>,
+  ): Promise<boolean> => {
+    if (!can(auth, 'edit')) {
+      setErrorBanner({ cause: `${dict.labelRole}: ${role}`, safety: dict.retry.notStarted, next: dict.retry.role });
+      return false;
     }
-  }, [offline, auth, projectId, activePartId, activeAsmId, refreshProjectState, sendEntry]);
+    const entry = newRebuildEntry(
+      auth,
+      {
+        projectId: target.projectId,
+        artifactId: target.artifactId,
+        baseRev: target.currentRev,
+        snapshotVersion: target.snapshotVersion ?? 1,
+      },
+      sketches ? { features, sketches } : { features },
+      'pending',
+    );
+    if (offline) {
+      editOutbox((all) => [...all, entry]);
+      setLastMsg(`${dict.labelOfflineQueue}: +1 (${target.artifactId})`);
+      return false;
+    }
+    const outcome = await sender.submit(entry);
+    if (outcome === 'waiting') setLastMsg(`${dict.labelOfflineQueue}: +1 (${target.artifactId})`);
+    if (outcome !== 'saved') return false;
+    await refreshProjectState();
+    setLastMsg(doneMsg);
+    return true;
+  };
+
+  /** Asks for an attempt now. A pause set by the server and a lost session still apply. */
+  const handleResend = async (entry: OutboxEntry) => {
+    if (entry.status === 'failed') {
+      editOutbox((all) => all.map((e) => (e.id === entry.id ? { ...e, status: 'pending', serverErrors: 0 } : e)));
+    }
+    await sender.wake('now');
+    const left = loadOutbox().find((e) => e.id === entry.id);
+    if (!left || !isWaiting(left)) return;
+    setLastMsg(offline ? dict.syncStatusOffline : can(auth, 'edit') ? nextAttemptText(left, dict, locale) : dict.retry.role);
+  };
+
+  const handleDiscard = (entry: OutboxEntry) => {
+    editOutbox((all) => all.filter((e) => e.id !== entry.id));
+    void sender.wake('schedule');
+  };
 
   const handleResolveConflict = async (c: ConflictItem, action: 'save_copy' | 'manual_merge', merged?: Snapshot) => {
     // The key depends only on the decision, so repeating it after a lost response cannot apply it twice
@@ -421,7 +450,12 @@ export function App() {
         baseRev: entry.baseRev,
         baseSnapshotVersion: entry.snapshotVersion,
       });
-      editOutbox((all) => all.map((e) => (e.id === entry.id ? { ...e, conflictId: opened.conflictId } : e)));
+      editOutbox((all) =>
+        all.map((e) =>
+          e.id === entry.id ? { ...e, status: 'needs_resolution', conflictId: opened.conflictId } : e,
+        ),
+      );
+      void sender.wake('schedule');
       await refreshConflicts();
     } catch (err) {
       handleProblem(err);
@@ -439,12 +473,16 @@ export function App() {
     );
   const attentionCount = openConflicts.length + preservedEntries.length;
 
-  useEffect(() => {
-    if (!offline && outbox.some((i) => i.status === 'pending' || i.status === 'sending')) {
-      void flushOutbox();
+  const handleLoadDemo = async (): Promise<boolean> => {
+    try {
+      await api.seedDemo(auth, false, 'proj_opensolid_demo');
+    } catch (err) {
+      handleProblem(err);
+      return false;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [offline]);
+    await refreshProjectState('proj_opensolid_demo', 'part_plate_01', 'asm_plates_01');
+    return true;
+  };
 
   const handleCreateEmptyProject = async () => {
     const name = newProjectName.trim() || `Project ${projects.length + 1}`;
@@ -735,8 +773,7 @@ export function App() {
     } else if (cmd === 'dxf' || cmd === 'step' || cmd === 'stl') {
       await handleExportFormat(cmd);
     } else if (cmd === 'demo' || cmd === 's01' || cmd.startsWith('rect')) {
-      await api.seedDemo(auth, false, 'proj_opensolid_demo');
-      await refreshProjectState('proj_opensolid_demo', 'part_plate_01', 'asm_plates_01');
+      if (!(await handleLoadDemo())) return;
       setLastMsg('Loaded SLD-S01 (48 000 mm³, 3 loops)');
     } else if (cmd === 'section') {
       setMode('section');
@@ -827,10 +864,7 @@ export function App() {
           </select>
           <button
             className="btn btn-sm"
-            onClick={async () => {
-              await api.seedDemo(auth, false, 'proj_opensolid_demo');
-              await refreshProjectState('proj_opensolid_demo', 'part_plate_01', 'asm_plates_01');
-            }}
+            onClick={() => void handleLoadDemo()}
           >
             {dict.btnNewDemo}
           </button>
@@ -861,6 +895,8 @@ export function App() {
             className="select"
             aria-label={dict.labelRole}
             value={role}
+            // On a server the role comes with the session and is not a matter of choice
+            disabled={session !== null}
             onChange={(e) => setRole(e.target.value)}
           >
             <option value="admin">{dict.roleAdmin}</option>
@@ -1164,8 +1200,8 @@ export function App() {
               onSaveCopy={(c) => handleResolveConflict(c, 'save_copy')}
               onRefresh={handleRefreshConflict}
               onCompare={handleCompareEntry}
-              onResend={flushOutbox}
-              onDiscard={(entry) => editOutbox((all) => all.filter((e) => e.id !== entry.id))}
+              onResend={handleResend}
+              onDiscard={handleDiscard}
             />
           }
           onUpdateFeatureHeight={(fid, h) => void updateFeatureHeight(fid, h)}

@@ -16,8 +16,16 @@ interface ConflictPanelProps {
   onSaveCopy: (conflict: ConflictItem) => Promise<void>;
   onRefresh: (conflict: ConflictItem) => Promise<void>;
   onCompare: (entry: OutboxEntry) => Promise<void>;
-  onResend: () => Promise<void>;
+  onResend: (entry: OutboxEntry) => Promise<void>;
   onDiscard: (entry: OutboxEntry) => void;
+}
+
+/** Why a waiting edit has not been sent yet */
+export function nextAttemptText(entry: OutboxEntry, dict: Dict, locale: Locale): string {
+  if (entry.status === 'paused_auth') return dict.retry.session;
+  if (entry.attempts === 0) return dict.retry.inOrder;
+  const at = formatDateAlmaty(new Date(entry.nextRetryAt).toISOString(), locale);
+  return `${entry.notBefore ? dict.retry.serverPause : dict.retry.next}: ${at}`;
 }
 
 function useBusy(): [boolean, (job: () => Promise<void>) => void] {
@@ -148,6 +156,7 @@ function PreservedEdit({ entry: e, dict, locale, projects, onCompare, onResend, 
   const [confirming, setConfirming] = useState(false);
   const [busy, run] = useBusy();
   const waiting = e.status === 'pending' || e.status === 'paused_auth';
+  const paused = e.status === 'paused_auth';
   return (
     <div className="os-conflict" data-testid="preserved-edit">
       <strong>{waiting ? t.waiting : t.preserved}</strong>
@@ -157,11 +166,21 @@ function PreservedEdit({ entry: e, dict, locale, projects, onCompare, onResend, 
         rev {e.baseRev ?? '—'}/{e.snapshotVersion ?? '—'}
         {e.createdAtUtc && ` · ${formatDateAlmaty(e.createdAtUtc, locale)}`}
         {e.lastError && <><br />{e.lastError}</>}
+        {waiting && <><br /><span data-testid="edit-next">{nextAttemptText(e, dict, locale)}</span></>}
+        {e.status === 'failed' && <><br />{dict.retry.gaveUp}</>}
       </div>
       <div className="os-row">
-        {waiting ? (
-          <button className="btn btn-primary btn-sm" data-testid="edit-resend" disabled={busy} onClick={() => run(onResend)}>{t.resend}</button>
-        ) : (
+        {(waiting || e.status === 'failed') && (
+          <button
+            className="btn btn-primary btn-sm"
+            data-testid="edit-resend"
+            disabled={busy || paused}
+            onClick={() => run(() => onResend(e))}
+          >
+            {t.resend}
+          </button>
+        )}
+        {(!waiting || paused) && (
           <button className="btn btn-primary btn-sm" data-testid="edit-compare" disabled={busy || !e.artifactId} onClick={() => run(() => onCompare(e))}>
             {t.compare}
           </button>

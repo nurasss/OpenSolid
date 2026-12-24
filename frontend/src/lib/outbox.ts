@@ -25,8 +25,10 @@ function normalizeEntry(raw: Partial<OutboxEntry>): OutboxEntry {
   const path = typeof raw.path === 'string' ? raw.path : '';
   const artifactId = (raw.artifactId && raw.artifactId.trim()) || parsePartIdFromPath(path);
   const status = raw.status || (artifactId ? 'pending' : 'needs_resolution');
+  // Derived from the content: the same stored edit gets the same key every time it is read
+  const legacy = raw.id && raw.idempotencyKey ? '' : fnv1aHex(JSON.stringify(raw));
   return {
-    id: raw.id || `obx-legacy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: raw.id || `obx-legacy-${legacy}`,
     schemaVersion: raw.schemaVersion || '1.2',
     orgId: raw.orgId || 'org_local',
     userId: raw.userId || 'usr_local_admin',
@@ -38,18 +40,21 @@ function normalizeEntry(raw: Partial<OutboxEntry>): OutboxEntry {
     method: raw.method || 'POST',
     path,
     body: raw.body ?? {},
-    idempotencyKey: raw.idempotencyKey || `idem-legacy-${Date.now()}`,
+    idempotencyKey: raw.idempotencyKey || `idem-legacy-${legacy}`,
     fingerprint: raw.fingerprint,
     createdAtUtc: raw.createdAtUtc || new Date().toISOString(),
     attempts: typeof raw.attempts === 'number' ? raw.attempts : 0,
     nextRetryAt: typeof raw.nextRetryAt === 'number' ? raw.nextRetryAt : Date.now(),
+    notBefore: typeof raw.notBefore === 'number' ? raw.notBefore : undefined,
+    serverErrors: typeof raw.serverErrors === 'number' ? raw.serverErrors : undefined,
+    rejectedCredential: raw.rejectedCredential,
     status: artifactId ? status : 'needs_resolution',
     lastError: artifactId ? raw.lastError : 'Missing explicit target artifactId; manual resolution required.',
     conflictId: raw.conflictId,
   };
 }
 
-export function loadOutbox(): OutboxEntry[] {
+function readStored(): OutboxEntry[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
     if (!Array.isArray(parsed)) return [];
@@ -70,19 +75,30 @@ export function loadOutbox(): OutboxEntry[] {
   }
 }
 
+type Change = (entries: OutboxEntry[]) => OutboxEntry[];
+
+/** Changes storage refused to take: repeated over what is stored until a write succeeds */
+let unsaved: Change[] = [];
+
+export function loadOutbox(): OutboxEntry[] {
+  return unsaved.reduce((entries, change) => change(entries), readStored());
+}
+
 /**
  * The outbox is shared by all windows of the profile, so every change is applied to what is stored
  * now, never to a copy a window has been holding. `saved: false` means the edit lives only in memory.
  */
-export function changeOutbox(change: (entries: OutboxEntry[]) => OutboxEntry[]): {
+export function changeOutbox(change: Change): {
   entries: OutboxEntry[];
   saved: boolean;
 } {
   const entries = change(loadOutbox());
   try {
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries));
+    unsaved = [];
     return { entries, saved: true };
   } catch {
+    unsaved = [...unsaved, change];
     return { entries, saved: false };
   }
 }
