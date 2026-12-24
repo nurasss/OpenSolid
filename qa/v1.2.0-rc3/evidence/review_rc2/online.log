@@ -1,0 +1,12 @@
+=== COMMAND: PYTHONPATH=backend:. NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 CHROME='/opt/ms-playwright/chromium-1255/chrome-linux64/chrome' /home/antigravity/OpenSolid/.venv/bin/python '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc2_review/review-rc2/tests/online.py' ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:18:01Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+Before, plate 01 and plate 02 (mm3) [48000.0, 57600.0]
+Newer revision 2 saved at height 13 [62400.0, 57600.0]
+Online save 412 preconditions [('if-match', '"1"'), ('x-snapshot-version', '1'), ('idempotency-key', 'online-part_plate_01-1-1-1798136291181-6bhpk')]
+After online edit: rev 2 volume 62400.0 queue Очередь: 0
+
+=== FINISHED_UTC: 2026-12-24T18:18:11Z ===
+=== EXIT_CODE: 0 ===

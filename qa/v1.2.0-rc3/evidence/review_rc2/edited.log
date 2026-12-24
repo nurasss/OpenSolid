@@ -1,0 +1,23 @@
+=== COMMAND: PYTHONPATH=backend:. NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 /home/antigravity/OpenSolid/.venv/bin/python '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc2_review/review-rc2/tests/edited.py' '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/wt_5bde5d3' ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:18:25Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial_schema, Initial tenant-scoped OpenSolid schema (SQLite & PostgreSQL).
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade 0001_initial_schema -> 0002_v1_1_contour_data, Add confirmed_contour_data JSON column to artifacts for exact X32 verification (v1.1).
+INFO  [alembic.runtime.migration] Running upgrade 0002_v1_1_contour_data -> 0003_v1_2_schema_upgrade, v1.2.0 schema upgrade: snapshot_version, job leases, and safe factory-demo link repair.
+draft part_plate_01 approval exists False
+draft part_plate_01 approval exists False
+before {'occurrenceId': 'occ_4', 'partId': 'part_plate_01', 'partRev': 2, 'article': 'PLT-100x50', 'materialCode': 'STEEL_S235', 'visible': True, 'grounded': False, 'transform': {'tx': 179, 'ty': 70, 'tz': 0, 'rx': 0, 'ry': 0, 'rz': 0}, 'name': 'Пластина #4 (rev 2, pinned)', 'pinReason': 'Pilot height 12 mm check (SLD-S02 / S03)'}
+draft part_plate_01 approval exists False
+after {'occurrenceId': 'occ_4', 'partId': 'part_plate_01', 'partRev': 2, 'article': 'PLT-100x50', 'materialCode': 'STEEL_S235', 'visible': True, 'grounded': False, 'transform': {'tx': 179, 'ty': 70, 'tz': 0, 'rx': 0, 'ry': 0, 'rz': 0}, 'name': 'Пластина #4 (rev 2, pinned)', 'pinReason': 'Pilot height 12 mm check (SLD-S02 / S03)'}
+same approval: True same snapshot: True
+
+=== FINISHED_UTC: 2026-12-24T18:18:33Z ===
+=== EXIT_CODE: 0 ===

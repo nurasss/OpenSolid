@@ -1,0 +1,33 @@
+=== COMMAND: (cd frontend && ./node_modules/.bin/tsc --noEmit && npm test -- --run && npm run build) ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:20:02Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+npm notice run opensolid-studio@1.2.0-rc3 test
+npm notice run vitest run --run
+
+ RUN  v3.2.7 /home/antigravity/OpenSolid/frontend
+
+ ✓ src/i18n.test.ts (4 tests) 36ms
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  18:20:08
+   Duration  1.17s (transform 143ms, setup 0ms, collect 122ms, tests 36ms, environment 587ms, prepare 104ms)
+
+npm notice run opensolid-studio@1.2.0-rc3 build
+npm notice run vite build
+vite v6.4.6 building for production...
+transforming...
+✓ 2265 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.77 kB │ gzip:   0.46 kB
+dist/assets/index-CUubMNRx.css    8.57 kB │ gzip:   2.29 kB
+dist/assets/react-BpaniaUk.js    12.35 kB │ gzip:   4.34 kB
+dist/assets/index-BBRQOar1.js   318.26 kB │ gzip:  97.20 kB
+dist/assets/three-Cc0TjfUk.js   472.72 kB │ gzip: 118.55 kB
+✓ built in 5.44s
+
+=== FINISHED_UTC: 2026-12-24T18:20:15Z ===
+=== EXIT_CODE: 0 ===

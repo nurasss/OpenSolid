@@ -1,0 +1,15 @@
+=== COMMAND: PYTHONPATH=backend:. NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 /home/antigravity/OpenSolid/.venv/bin/python '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc2_review/review-rc2/tests/copy_metrics.py' ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:18:17Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+From rev 1 height 13 HTTP 201
+From rev 1 height 14 HTTP 412
+HTTP 200 new ID part_plate_01_copy_86b626 derived from part_plate_01@1
+Stored rev, height, metrics, hash (1, 14, '{"bodyId": "body_f_cut_2", "volumeMm3": 67200.0, "surfaceAreaMm2": 14920.0, "bbox": {"xmin": 0.0, "ymin": 0.0, "zmin": 0.0, "xmax": 100.0, "ymax": 50.0
+GET 200 volume 67200.0 hash 1883622c346843000d758139702578b6
+
+=== FINISHED_UTC: 2026-12-24T18:18:25Z ===
+=== EXIT_CODE: 0 ===

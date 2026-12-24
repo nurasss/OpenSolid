@@ -1,0 +1,9 @@
+=== COMMAND: mypy --config-file backend/pyproject.toml backend/app ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:16:56Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+Success: no issues found in 30 source files
+
+=== FINISHED_UTC: 2026-12-24T18:16:57Z ===
+=== EXIT_CODE: 0 ===

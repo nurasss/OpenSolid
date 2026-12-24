@@ -1,0 +1,19 @@
+=== COMMAND: TMPD=$(mktemp -d) && cp src-tauri/src/local_store.rs "$TMPD/local_store.rs" && cp '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/storage_test.rs' "$TMPD/storage_test.rs" && rustc --edition 2021 --test "$TMPD/storage_test.rs" -o "$TMPD/storage_test" && "$TMPD/storage_test" --nocapture && rm -rf "$TMPD" ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:20:20Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+
+running 5 tests
+commit result Err(Custom { kind: NotADirectory, error: "Expected directory at /tmp/os-review-164804-1798136420553548732/.cache" }), persisted document {"rev":1}, queue exists false
+test failed_queue_write_keeps_previous_document ... ok
+test local_store::tests::failed_queue_dir_preserves_previous_doc ... ok
+test local_store::tests::atomic_write_preserves_and_replaces ... ok
+test local_store::tests::journal_recovery_rolls_forward_interrupted_commit ... ok
+test local_store::tests::commit_transaction_persists_snapshot_and_outbox ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+=== FINISHED_UTC: 2026-12-24T18:20:20Z ===
+=== EXIT_CODE: 0 ===

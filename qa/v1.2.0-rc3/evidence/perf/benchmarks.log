@@ -1,0 +1,37 @@
+=== COMMAND: PYTHONPATH=backend:. /home/antigravity/OpenSolid/.venv/bin/python benchmarks/run_benchmarks.py && cp qa/reports/perf_report.json '/home/antigravity/OpenSolid/qa/v1.2.0-rc3/evidence/perf/perf_report.json' ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:20:20Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+{
+  "coldStartMs": 2319.36,
+  "coldStartTargetMs": 5000.0,
+  "coldStartPass": true,
+  "full50FeatureUncachedMs": 522.98,
+  "full50FeatureUncachedMedianMs": 557.07,
+  "full50FeatureUncachedP95Ms": 679.3,
+  "full50FeatureUncachedMaxMs": 729.62,
+  "full50FeatureUncachedRuns": 30,
+  "full50FeatureUncachedPass": true,
+  "rebuild50FeatureIncrementalP95Ms": 578.23,
+  "rebuild50FeatureTargetMs": 3000.0,
+  "rebuild50FeaturePass": true,
+  "section100OccurrencesP95Ms": 26.01,
+  "section100OccurrencesTargetMs": 2000.0,
+  "section100OccurrencesPass": true,
+  "httpReadCommandAckP95Ms": 11.17,
+  "httpPreviewRebuildAckP95Ms": 70.4,
+  "commandAckP95Ms": 11.17,
+  "commandAckTargetMs": 150.0,
+  "commandAckPass": true,
+  "rssCycle10Mb": 320.91,
+  "rssCycle50Mb": 320.96,
+  "memoryGrowthPct": 0.02,
+  "memoryGrowthTargetPct": 10.0,
+  "memoryGrowthPass": true
+}
+
+=== FINISHED_UTC: 2026-12-24T18:21:10Z ===
+=== EXIT_CODE: 0 ===

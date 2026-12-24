@@ -1,0 +1,14 @@
+=== COMMAND: PYTHONPATH=backend /home/antigravity/OpenSolid/.venv/bin/python '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6385be3c-0f8f-45e7-bfb8-df37fde5f0e1/scratch/rc1_review/review-rc1/tests/http_undo.py' ===
+=== GIT_SHA: ca1da805355cc1c47363141f413046ca086ebbaa ===
+=== STARTED_UTC: 2026-12-24T18:19:15Z ===
+=== HOST: Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux ===
+=== OUTPUT ===
+/home/antigravity/OpenSolid/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+features 3 preview False HTTP 200 volume 48000.0 hash 87a250b0d7f9981225d17d2bd5882342
+features 2 preview True HTTP 200 volume 49000.0 hash e3eebba925f7882288231612123a2adf
+features 2 preview False HTTP 200 volume 49000.0 hash e3eebba925f7882288231612123a2adf
+SQLite stored volume 49000.0 GET volume 49000.0
+
+=== FINISHED_UTC: 2026-12-24T18:19:21Z ===
+=== EXIT_CODE: 0 ===
