@@ -1018,12 +1018,23 @@ def api_rebind_part(
     feature_id = str(payload["featureId"])
     new_face_ref = payload["newFaceRef"]
     feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
-    cache = _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
+    # Work on a copy: the shared cache may only show geometry that was committed
+    cache_key = (art.artifact_id, rev_row.rev)
+    shared, cache = _PART_CACHES.get(cache_key), PartRebuildCache()
+    if shared is not None:
+        cache.entries, cache.last_valid_body = dict(shared.entries), shared.last_valid_body
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
 
     snap = dict(rev_row.snapshot)
     snap["features"] = [f.to_dict() for f in feats]
     new_ver = _claim_or_409(db, principal, art)
+    # As in rebuild: a status change does not move the snapshot version, so check again under the claim
+    db.refresh(rev_row, ["status"])
+    try:
+        _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebind")
+    except ProblemError:
+        db.rollback()
+        raise
     rev_row.snapshot = snap
     rev_row.release_blocked = rep.release_blocked
     out: dict[str, Any] = {"rebuild": rep.to_dict(), "snapshotVersion": new_ver}
@@ -1050,6 +1061,7 @@ def api_rebind_part(
         meta={"featureId": feature_id, "newFaceRef": new_face_ref.get("canonical", "")},
     )
     db.commit()
+    _PART_CACHES[cache_key] = cache
     return out
 
 
