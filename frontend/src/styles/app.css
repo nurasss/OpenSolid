@@ -533,3 +533,56 @@
   max-height: 180px;
   margin: 4px 0;
 }
+
+/* Conflict review (SYNC-13) */
+.os-conflict {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+  font-size: 12px;
+}
+
+.os-conflict-note {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.os-conflict-row {
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.os-conflict-row legend {
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.os-conflict-choice {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.os-conflict-json {
+  display: block;
+  max-height: 96px;
+  overflow: auto;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.os-conflict-stale {
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: var(--radius-sm);
+}

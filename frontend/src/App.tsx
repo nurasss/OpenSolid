@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -15,10 +15,13 @@ import {
 } from 'lucide-react';
 import { DICTS, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
+import type { Snapshot } from './lib/conflictMerge';
+import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './lib/outbox';
 import type {
   ArtifactData,
   AuditItem,
   BomLine,
+  ConflictItem,
   FeatureItem,
   OccurrenceItem,
   OutboxEntry,
@@ -28,6 +31,7 @@ import type {
   TopoRef,
   TransferItem,
 } from './lib/types';
+import { ConflictPanel } from './components/ConflictPanel';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { RebindModal } from './components/RebindModal';
 import { SketchEditor2D } from './components/SketchEditor2D';
@@ -35,74 +39,7 @@ import { Viewport3D } from './components/Viewport3D';
 
 type Mode = 'solid' | 'sketch' | 'assembly' | 'section';
 
-const OUTBOX_KEY = 'opensolid_offline_outbox_v1';
 const OFFLINE_KEY = 'opensolid_offline_mode_v1';
-
-function parsePartIdFromPath(path: string): string {
-  const m = path.match(/^\/v1\/(?:parts|artifacts)\/([^/?]+)/);
-  return m ? decodeURIComponent(m[1]) : '';
-}
-
-function fnv1aHex(str: string): string {
-  let h1 = 0xdeadbeef ^ str.length;
-  let h2 = 0x41c6ce57 ^ str.length;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-function normalizeLegacyOutboxEntry(raw: Partial<OutboxEntry>): OutboxEntry {
-  const path = typeof raw.path === 'string' ? raw.path : '';
-  const artifactId = (raw.artifactId && raw.artifactId.trim()) || parsePartIdFromPath(path);
-  const status = raw.status || (artifactId ? 'pending' : 'needs_resolution');
-  return {
-    id: raw.id || `obx-legacy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    schemaVersion: raw.schemaVersion || '1.2',
-    orgId: raw.orgId || 'org_local',
-    userId: raw.userId || 'usr_local_admin',
-    projectId: raw.projectId || '',
-    artifactId,
-    baseRev: raw.baseRev ?? null,
-    snapshotVersion: raw.snapshotVersion ?? null,
-    operationKind: raw.operationKind || 'rebuild_part',
-    method: raw.method || 'POST',
-    path,
-    body: raw.body ?? {},
-    idempotencyKey: raw.idempotencyKey || `idem-legacy-${Date.now()}`,
-    fingerprint: raw.fingerprint,
-    createdAtUtc: raw.createdAtUtc || new Date().toISOString(),
-    attempts: typeof raw.attempts === 'number' ? raw.attempts : 0,
-    nextRetryAt: typeof raw.nextRetryAt === 'number' ? raw.nextRetryAt : Date.now(),
-    status: artifactId ? status : 'needs_resolution',
-    lastError: artifactId ? raw.lastError : 'Missing explicit target artifactId; manual resolution required.',
-  };
-}
-
-function loadOutbox(): OutboxEntry[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const out: OutboxEntry[] = [];
-    for (const item of parsed) {
-      if (item && typeof item === 'object') {
-        const norm = normalizeLegacyOutboxEntry(item as Partial<OutboxEntry>);
-        if (!seen.has(norm.idempotencyKey)) {
-          seen.add(norm.idempotencyKey);
-          out.push(norm);
-        }
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
 
 function loadOffline(): boolean {
   try {
@@ -144,7 +81,7 @@ export function App() {
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
   const [revisions, setRevisions] = useState<{ rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[]>([]);
-  const [conflicts, setConflicts] = useState<{ conflictId: string; artifactId: string; baseRev: number; serverRev: number; status: string }[]>([]);
+  const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [sectionSummary, setSectionSummary] = useState<{ cutOccurrenceCount: number; elapsedMs: number; totalAreaMm2: number; sections?: { occurrenceId: string }[] } | null>(null);
   const [sectionZ, setSectionZ] = useState<number>(5);
 
@@ -156,7 +93,7 @@ export function App() {
   const [rebindOpen, setRebindOpen] = useState<boolean>(false);
 
   const [offline, setOffline] = useState<boolean>(loadOffline);
-  const [outbox, setOutbox] = useState<OutboxEntry[]>(loadOutbox);
+  const [outbox, setOutbox] = useState<OutboxEntry[]>(() => changeOutbox((all) => all).entries);
   const [saveLabel, setSaveLabel] = useState<string>('');
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
 
@@ -166,14 +103,26 @@ export function App() {
     [role],
   );
 
-  // Persist offline outbox and offline toggle across restarts (TZ p. 9)
+  // Edits are written to storage before anything else happens to them (TZ p. 9)
+  const editOutbox = useCallback(
+    (change: (entries: OutboxEntry[]) => OutboxEntry[]) => {
+      const { entries, saved } = changeOutbox(change);
+      setOutbox(entries);
+      if (!saved && entries.length > 0) {
+        setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
+      }
+    },
+    [dict],
+  );
+
+  // Another window of the same profile changed the shared outbox
   useEffect(() => {
-    try {
-      localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
-    } catch {
-      // ignore storage quota
-    }
-  }, [outbox]);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === OUTBOX_KEY) setOutbox(loadOutbox());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     try {
@@ -220,10 +169,29 @@ export function App() {
     }
   }, []);
 
+  const conflictRequest = useRef(0);
+  const refreshConflicts = useCallback(async () => {
+    const request = ++conflictRequest.current;
+    let mine: ConflictItem[] = [];
+    try {
+      mine = await api.listConflicts(auth);
+    } catch (err) {
+      handleProblem(err);
+    }
+    if (request === conflictRequest.current) setConflicts(mine);
+  }, [auth, handleProblem]);
+
+  // Rights changed: what the previous role could see must not stay on the screen
+  useEffect(() => {
+    setConflicts([]);
+    void refreshConflicts();
+  }, [refreshConflicts]);
+
   const refreshProjectState = useCallback(
     async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
       try {
         setErrorBanner(null);
+        await refreshConflicts();
         let projList = await api.listProjects(auth);
         if (projList.length === 0) {
           await api.seedDemo(auth, false);
@@ -292,12 +260,7 @@ export function App() {
           setBomLines([]);
         }
 
-        const [tData, cData] = await Promise.all([
-          api.listTransfers(auth),
-          api.listConflicts(auth),
-        ]);
-        setTransfers(tData);
-        setConflicts(cData);
+        setTransfers(await api.listTransfers(auth));
 
         if (role === 'admin' || role === 'auditor') {
           const logs = await api.listAudit(auth);
@@ -308,7 +271,7 @@ export function App() {
         handleProblem(err);
       }
     },
-    [auth, projectId, activePartId, activeAsmId, role, dict.labelSaved, handleProblem],
+    [auth, projectId, activePartId, activeAsmId, role, dict.labelSaved, handleProblem, refreshConflicts],
   );
 
   useEffect(() => {
@@ -316,134 +279,168 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const queueOrRun = useCallback(
-    async (
-      path: string,
-      body: unknown,
-      fn: () => Promise<void>,
-      target?: { artifactId: string; projectId?: string; baseRev?: number; snapshotVersion?: number },
-    ) => {
-      if (offline) {
-        const resolvedArtifactId = target?.artifactId || parsePartIdFromPath(path);
-        const resolvedProjectId = target?.projectId ?? projectId;
-        const resolvedBaseRev = target?.baseRev ?? part?.currentRev ?? null;
-        const resolvedSnapVer = target?.snapshotVersion ?? part?.snapshotVersion ?? null;
-        const canonicalPayload = JSON.stringify({
-          orgId: auth.orgId,
-          userId: auth.userId,
-          projectId: resolvedProjectId,
-          artifactId: resolvedArtifactId,
-          baseRev: resolvedBaseRev,
-          snapshotVersion: resolvedSnapVer,
-          body,
+  /**
+   * Send one stored edit with its own immutable target and versions (OFF-01..04). The entry leaves the
+   * outbox only after the server accepted it, or, for a direct action, after it refused invalid input.
+   */
+  const sendEntry = useCallback(
+    async (entry: OutboxEntry, direct: boolean): Promise<'saved' | 'conflict' | 'failed'> => {
+      const patch = (p: Partial<OutboxEntry>) =>
+        editOutbox((all) => all.map((e) => (e.id === entry.id ? { ...e, ...p } : e)));
+      const drop = () => editOutbox((all) => all.filter((e) => e.id !== entry.id));
+      try {
+        await api.rebuildPart(auth, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
+          expectedRev: entry.baseRev ?? null,
+          expectedSnapshotVersion: entry.snapshotVersion ?? null,
+          idempotencyKey: entry.idempotencyKey,
         });
-        const entry: OutboxEntry = {
-          id: `obx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          schemaVersion: '1.2',
-          orgId: auth.orgId,
-          userId: auth.userId,
-          projectId: resolvedProjectId,
-          artifactId: resolvedArtifactId,
-          baseRev: resolvedBaseRev,
-          snapshotVersion: resolvedSnapVer,
-          operationKind: 'rebuild_part',
-          method: 'POST',
-          path,
-          body,
-          idempotencyKey: `idem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          fingerprint: fnv1aHex(canonicalPayload),
-          createdAtUtc: new Date().toISOString(),
-          attempts: 0,
-          nextRetryAt: Date.now(),
-          status: resolvedArtifactId ? 'pending' : 'needs_resolution',
-        };
-        setOutbox((prev) => [...prev, entry]);
-        setLastMsg(`${dict.labelOfflineQueue}: +1 (${resolvedArtifactId || path})`);
-        return;
+        drop();
+        return 'saved';
+      } catch (err) {
+        const problem = err instanceof ApiProblemError ? err.problem : null;
+        const lastError = problem ? `${problem.status} ${problem.code}: ${problem.detail}` : String(err);
+        const conflictId = problem?.diagnostics?.conflictId;
+        if (problem?.status === 409 || problem?.status === 412) {
+          patch({
+            status: 'needs_resolution',
+            lastError,
+            conflictId: typeof conflictId === 'string' ? conflictId : undefined,
+          });
+          await refreshProjectState(projectId, activePartId, activeAsmId);
+          setInspectorTab('revs');
+          setErrorBanner({
+            cause: `${problem.code}: ${problem.detail}`,
+            safety: dict.conflict.kept,
+            next: dict.conflict.keptNext,
+          });
+          return 'conflict';
+        }
+        if (problem?.status === 401) {
+          patch({ status: 'paused_auth', lastError });
+        } else if (problem && [400, 403, 404, 422].includes(problem.status)) {
+          // Invalid input is still in front of the user; an edit refused for lack of rights is not
+          if (direct && [400, 422].includes(problem.status)) drop();
+          else patch({ status: problem.status === 403 ? 'stopped_403' : 'needs_resolution', lastError });
+        } else {
+          patch({
+            status: 'pending',
+            attempts: entry.attempts + 1,
+            nextRetryAt: Date.now() + Math.min(300000, 5000 * 2 ** entry.attempts),
+            lastError,
+          });
+        }
+        handleProblem(err);
+        return 'failed';
       }
-      await fn();
     },
-    [offline, auth.orgId, auth.userId, projectId, part?.currentRev, part?.snapshotVersion, dict.labelOfflineQueue],
+    [auth, editOutbox, refreshProjectState, projectId, activePartId, activeAsmId, handleProblem, dict],
   );
 
-  // Flush outbox strictly using each command's immutable stored target & version preconditions (OFF-01..04).
-  // NEVER substitutes the currently selected part, project, or user!
+  /** Every edit of a part goes through here: stored first, then sent, never lost on refusal. */
+  const submitRebuild = useCallback(
+    async (
+      target: ArtifactData,
+      features: FeatureItem[],
+      doneMsg: string,
+      sketches?: Record<string, SketchDoc>,
+    ): Promise<boolean> => {
+      const entry = newRebuildEntry(
+        auth,
+        {
+          projectId: target.projectId,
+          artifactId: target.artifactId,
+          baseRev: target.currentRev,
+          snapshotVersion: target.snapshotVersion ?? 1,
+        },
+        sketches ? { features, sketches } : { features },
+        offline ? 'pending' : 'sending',
+      );
+      editOutbox((all) => [...all, entry]);
+      if (offline) {
+        setLastMsg(`${dict.labelOfflineQueue}: +1 (${target.artifactId})`);
+        return false;
+      }
+      if ((await sendEntry(entry, true)) !== 'saved') return false;
+      await refreshProjectState(target.projectId, target.artifactId);
+      setLastMsg(doneMsg);
+      return true;
+    },
+    [auth, offline, editOutbox, sendEntry, refreshProjectState, dict.labelOfflineQueue],
+  );
+
+  // Edits stored by another user are neither sent, shown nor changed
+  const flushing = useRef(false);
   const flushOutbox = useCallback(async () => {
-    if (offline || outbox.length === 0) return;
-    const remaining: OutboxEntry[] = [];
-    for (const item of outbox) {
-      if (item.status === 'stopped_403' || item.status === 'needs_resolution' || item.status === 'paused_auth') {
-        remaining.push(item);
-        continue;
+    if (offline || flushing.current) return;
+    flushing.current = true;
+    try {
+      const queue = loadOutbox().filter(
+        (e) => isOwnEntry(e, auth) && e.artifactId && ['pending', 'sending', 'paused_auth'].includes(e.status),
+      );
+      let saved = 0;
+      for (const entry of queue) {
+        if ((await sendEntry(entry, false)) === 'saved') saved += 1;
       }
-      if (item.orgId && item.orgId !== auth.orgId) {
-        remaining.push({ ...item, status: 'paused_auth', lastError: 'Queued for another organization.' });
-        continue;
-      }
-      if (item.userId && item.userId !== auth.userId) {
-        remaining.push({ ...item, status: 'paused_auth', lastError: 'Queued for another user.' });
-        continue;
-      }
-      const targetId = item.artifactId || parsePartIdFromPath(item.path);
-      if (!targetId) {
-        remaining.push({
-          ...item,
-          status: 'needs_resolution',
-          lastError: 'Missing explicit target artifactId — refusing to guess active document.',
-        });
-        continue;
-      }
-      try {
-        await api.rebuildPart(
-          auth,
-          targetId,
-          (item.body as { features?: unknown[] }).features || [],
-          false,
-          undefined,
-          {
-            expectedRev: item.baseRev ?? null,
-            expectedSnapshotVersion: item.snapshotVersion ?? null,
-            idempotencyKey: item.idempotencyKey,
-          },
-        );
-      } catch (err) {
-        if (err instanceof ApiProblemError) {
-          const st = err.problem.status;
-          if (st === 401) {
-            remaining.push({ ...item, status: 'paused_auth', lastError: '401 Unauthorized — sign in to resume.' });
-            continue;
-          }
-          if (st === 403) {
-            remaining.push({ ...item, status: 'stopped_403', lastError: '403 Forbidden — stopped' });
-            continue;
-          }
-          if (st === 404 || st === 409 || st === 412 || st === 422) {
-            handleProblem(err);
-            remaining.push({
-              ...item,
-              status: 'needs_resolution',
-              lastError: `${st} ${err.problem.code}: ${err.problem.detail}`,
-            });
-            continue;
-          }
-        }
-        const backoffMs = Math.min(300000, 5000 * 2 ** item.attempts);
-        remaining.push({
-          ...item,
-          attempts: item.attempts + 1,
-          nextRetryAt: Date.now() + backoffMs,
-          lastError: err instanceof Error ? err.message : 'Network error',
-        });
-      }
+      if (saved === queue.length && saved > 0) await refreshProjectState(projectId, activePartId, activeAsmId);
+    } finally {
+      flushing.current = false;
     }
-    setOutbox(remaining);
-    if (remaining.length < outbox.length) {
-      await refreshProjectState(projectId, activePartId, activeAsmId);
+  }, [offline, auth, projectId, activePartId, activeAsmId, refreshProjectState, sendEntry]);
+
+  const handleResolveConflict = async (c: ConflictItem, action: 'save_copy' | 'manual_merge', merged?: Snapshot) => {
+    // The key depends only on the decision, so repeating it after a lost response cannot apply it twice
+    const key = `${action}-${c.conflictId}-${fnv1aHex(JSON.stringify([c.serverRev, c.serverSnapshotVersion, merged ?? null]))}`;
+    try {
+      const res = await api.resolveConflict(auth, c, action, key, merged);
+      editOutbox((all) => all.filter((e) => e.conflictId !== c.conflictId));
+      await refreshProjectState(c.projectId, res.newArtifactId ?? c.artifactId);
+      setLastMsg(
+        res.newArtifactId
+          ? `${dict.conflict.copied}: ${res.newArtifactId}`
+          : `${dict.conflict.merged}: ${c.artifactId} rev ${res.rev}`,
+      );
+    } catch (err) {
+      await refreshConflicts();
+      handleProblem(err);
     }
-  }, [offline, outbox, auth, projectId, activePartId, activeAsmId, refreshProjectState, handleProblem]);
+  };
+
+  const handleRefreshConflict = async (c: ConflictItem) => {
+    try {
+      await api.refreshConflict(auth, c.conflictId);
+    } catch (err) {
+      handleProblem(err);
+    }
+    await refreshConflicts();
+  };
+
+  const handleCompareEntry = async (entry: OutboxEntry) => {
+    try {
+      const opened = await api.openConflict(auth, entry.artifactId, {
+        ...entry.body,
+        baseRev: entry.baseRev,
+        baseSnapshotVersion: entry.snapshotVersion,
+      });
+      editOutbox((all) => all.map((e) => (e.id === entry.id ? { ...e, conflictId: opened.conflictId } : e)));
+      await refreshConflicts();
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
+  const openConflicts = conflicts.filter((c) => c.status === 'open');
+  const ownEntries = outbox.filter((e) => isOwnEntry(e, auth));
+  const preservedEntries = ownEntries
+    .filter((e) => e.status !== 'sending' && !openConflicts.some((c) => c.conflictId === e.conflictId))
+    .map((e) =>
+      e.conflictId && conflicts.some((c) => c.conflictId === e.conflictId)
+        ? { ...e, lastError: dict.conflict.closed }
+        : e,
+    );
+  const attentionCount = openConflicts.length + preservedEntries.length;
 
   useEffect(() => {
-    if (!offline && outbox.some((i) => i.status === 'pending')) {
+    if (!offline && outbox.some((i) => i.status === 'pending' || i.status === 'sending')) {
       void flushOutbox();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -484,57 +481,12 @@ export function App() {
   const updateFeatureHeight = useCallback(
     async (featureId: string, heightMm: number) => {
       if (!part?.snapshot.features) return;
-      const baseRev = part.currentRev;
-      const baseSnapVer = part.snapshotVersion ?? 1;
-      const opKey = `online-${part.artifactId}-${baseRev}-${baseSnapVer}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const updated = part.snapshot.features.map((f) =>
         f.featureId === featureId ? { ...f, parameters: { ...f.parameters, distance: heightMm } } : f,
       );
-      await queueOrRun(
-        `/v1/parts/${part.artifactId}/rebuild`,
-        { features: updated },
-        async () => {
-          try {
-            await api.rebuildPart(auth, part.artifactId, updated, false, undefined, {
-              expectedRev: baseRev,
-              expectedSnapshotVersion: baseSnapVer,
-              idempotencyKey: opKey,
-            });
-            await refreshProjectState(projectId, part.artifactId);
-            setLastMsg(`Rebuilt ${featureId} -> ${heightMm} mm`);
-          } catch (err) {
-            const pErr = err as { status?: number };
-            if (pErr?.status === 412 || pErr?.status === 409) {
-              const conflictEntry: OutboxEntry = {
-                id: `obx-cfl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                schemaVersion: '1.2',
-                orgId: auth.orgId,
-                userId: auth.userId,
-                projectId,
-                artifactId: part.artifactId,
-                baseRev,
-                snapshotVersion: baseSnapVer,
-                operationKind: 'rebuild_part',
-                method: 'POST',
-                path: `/v1/parts/${part.artifactId}/rebuild`,
-                body: { features: updated },
-                idempotencyKey: opKey,
-                fingerprint: fnv1aHex(JSON.stringify({ artifactId: part.artifactId, baseRev, baseSnapVer, updated })),
-                createdAtUtc: new Date().toISOString(),
-                attempts: 1,
-                nextRetryAt: Date.now(),
-                status: 'needs_resolution',
-              };
-              setOutbox((prev) => [...prev, conflictEntry]);
-              await refreshProjectState(projectId, part.artifactId);
-            }
-            handleProblem(err);
-          }
-        },
-        { artifactId: part.artifactId, projectId, baseRev, snapshotVersion: baseSnapVer },
-      );
+      await submitRebuild(part, updated, `Rebuilt ${featureId} -> ${heightMm} mm`);
     },
-    [part, auth, projectId, queueOrRun, refreshProjectState, handleProblem],
+    [part, submitRebuild],
   );
 
   const previewFeatureHeight = useCallback(
@@ -561,15 +513,7 @@ export function App() {
     sketchDoc: SketchDoc,
   ) => {
     try {
-      let targetPart = part;
-      if (!targetPart) {
-        targetPart = await api.createArtifact(auth, projectId, {
-          kind: 'part',
-          title: newPartTitle.trim() || `Sketch Part ${artifacts.length + 1}`,
-          snapshot: { features: [], sketches: { [sketchDoc.id]: sketchDoc } },
-        });
-      }
-      const existing = targetPart.snapshot.features || [];
+      const existing = part?.snapshot.features || [];
       const parentIds = existing.length > 0 ? [existing[existing.length - 1].featureId] : [];
       const newFeat: FeatureItem = {
         featureId: `f_${kind}_${existing.length + 1}`,
@@ -585,15 +529,21 @@ export function App() {
         state: 'VALID',
       };
       const nextFeats = [...existing, newFeat];
-      const nextSketches = { ...(targetPart.snapshot.sketches || {}), [sketchDoc.id]: sketchDoc };
-      await api.rebuildPart(auth, targetPart.artifactId, nextFeats, false, nextSketches, {
-        expectedRev: targetPart.currentRev,
-        expectedSnapshotVersion: targetPart.snapshotVersion ?? 1,
-        idempotencyKey: `sketch-${targetPart.artifactId}-${Date.now()}`,
-      });
-      await refreshProjectState(projectId, targetPart.artifactId);
-      setMode('solid');
-      setLastMsg(`Applied ${kind} from sketch ${sketchDoc.id}`);
+      const nextSketches = { ...(part?.snapshot.sketches || {}), [sketchDoc.id]: sketchDoc };
+      const doneMsg = `Applied ${kind} from sketch ${sketchDoc.id}`;
+      if (!part) {
+        // One request: a refused or queued second step would leave an empty part behind
+        const created = await api.createArtifact(auth, projectId, {
+          kind: 'part',
+          title: newPartTitle.trim() || `Sketch Part ${artifacts.length + 1}`,
+          snapshot: { features: nextFeats, sketches: nextSketches },
+        });
+        await refreshProjectState(projectId, created.artifactId);
+        setLastMsg(doneMsg);
+        setMode('solid');
+      } else if (await submitRebuild(part, nextFeats, doneMsg, nextSketches)) {
+        setMode('solid');
+      }
     } catch (err) {
       handleProblem(err);
     }
@@ -602,17 +552,7 @@ export function App() {
   const handleAddFeature = async (feat: FeatureItem) => {
     if (!part) return;
     const nextFeats = [...(part.snapshot.features || []), feat];
-    try {
-      await api.rebuildPart(auth, part.artifactId, nextFeats, false, undefined, {
-        expectedRev: part.currentRev,
-        expectedSnapshotVersion: part.snapshotVersion ?? 1,
-        idempotencyKey: `add-${part.artifactId}-${Date.now()}`,
-      });
-      await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`Added feature ${feat.featureId}`);
-    } catch (err) {
-      handleProblem(err);
-    }
+    await submitRebuild(part, nextFeats, `Added feature ${feat.featureId}`);
   };
 
   const handleDeleteFeature = async (featureId: string) => {
@@ -625,26 +565,21 @@ export function App() {
         ? (idx > 0 ? [remaining[idx - 1].featureId] : [])
         : f.parentIds,
     }));
-    try {
-      await api.rebuildPart(auth, part.artifactId, cleaned, false, undefined, {
-        expectedRev: part.currentRev,
-        expectedSnapshotVersion: part.snapshotVersion ?? 1,
-        idempotencyKey: `del-${part.artifactId}-${Date.now()}`,
-      });
-      await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`Deleted feature ${featureId}`);
-    } catch (err) {
-      handleProblem(err);
-    }
+    await submitRebuild(part, cleaned, `Deleted feature ${featureId}`);
   };
 
-  const handleForkDraftRevision = async () => {
+  const handleSaveRevision = async (doneMsg: string) => {
     if (!part) return;
+    const key = `save-${part.artifactId}-${Date.now()}`;
     try {
-      await api.createRevision(auth, part.artifactId, part.snapshot, part.currentRev, `fork-${Date.now()}`);
+      await api.createRevision(auth, part.artifactId, part.snapshot, part.currentRev, part.snapshotVersion ?? 1, key);
       await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`Created new draft revision for ${part.artifactId}`);
+      setLastMsg(doneMsg);
     } catch (err) {
+      if (err instanceof ApiProblemError && err.problem.status === 412) {
+        await refreshProjectState(projectId, part.artifactId);
+        setInspectorTab('revs');
+      }
       handleProblem(err);
     }
   };
@@ -675,18 +610,8 @@ export function App() {
       resultBodyId: null,
       state: 'VALID',
     });
-    try {
-      await api.rebuildPart(auth, part.artifactId, feats, false, undefined, {
-        expectedRev: part.currentRev,
-        expectedSnapshotVersion: part.snapshotVersion ?? 1,
-        idempotencyKey: `split-${part.artifactId}-${Date.now()}`,
-      });
-      await refreshProjectState(projectId, part.artifactId);
-      setRebindOpen(true);
-    } catch (err) {
-      handleProblem(err);
-    }
-  }, [part, auth, projectId, refreshProjectState, handleProblem]);
+    if (await submitRebuild(part, feats, 'Split face')) setRebindOpen(true);
+  }, [part, submitRebuild]);
 
   const handleRebindConfirm = async (featureId: string, faceRef: TopoRef) => {
     if (!part) return;
@@ -949,16 +874,7 @@ export function App() {
 
           <button
             className="btn btn-sm"
-            onClick={async () => {
-              if (!part) return;
-              try {
-                await api.createRevision(auth, part.artifactId, part.snapshot, part.currentRev, `ui-save-${Date.now()}`);
-                await refreshProjectState(projectId, part.artifactId);
-                setSaveLabel(dict.labelSaved);
-              } catch (err) {
-                handleProblem(err);
-              }
-            }}
+            onClick={() => void handleSaveRevision(dict.labelSaved)}
           >
             <Save size={12} /> {dict.btnSave}
           </button>
@@ -1237,12 +1153,26 @@ export function App() {
           transfers={transfers}
           auditLogs={auditLogs}
           revisions={revisions}
-          conflicts={conflicts}
+          conflictPanel={
+            <ConflictPanel
+              dict={dict}
+              locale={locale}
+              projects={projects}
+              conflicts={openConflicts}
+              entries={preservedEntries}
+              onMerge={(c, merged) => handleResolveConflict(c, 'manual_merge', merged)}
+              onSaveCopy={(c) => handleResolveConflict(c, 'save_copy')}
+              onRefresh={handleRefreshConflict}
+              onCompare={handleCompareEntry}
+              onResend={flushOutbox}
+              onDiscard={(entry) => editOutbox((all) => all.filter((e) => e.id !== entry.id))}
+            />
+          }
           onUpdateFeatureHeight={(fid, h) => void updateFeatureHeight(fid, h)}
           onPreviewFeatureHeight={(fid, h) => void previewFeatureHeight(fid, h)}
           onAddFeature={(feat) => void handleAddFeature(feat)}
           onDeleteFeature={(fid) => void handleDeleteFeature(fid)}
-          onForkDraftRevision={() => void handleForkDraftRevision()}
+          onForkDraftRevision={() => void handleSaveRevision(`Created new draft revision for ${part?.artifactId}`)}
           onSplitFace={() => void handleSplitFace()}
           onConfirmContour={() => void handleConfirmContour()}
           onOpenRebind={() => setRebindOpen(true)}
@@ -1263,21 +1193,6 @@ export function App() {
             try {
               await api.transitionStatus(auth, part.artifactId, st, reason);
               await refreshProjectState(projectId, part.artifactId, activeAsmId);
-            } catch (err) {
-              handleProblem(err);
-            }
-          }}
-          onResolveConflict={async (cid, action, mergedSnapshot, expectedRev) => {
-            try {
-              await api.resolveConflict(
-                auth,
-                cid,
-                action,
-                mergedSnapshot,
-                action === 'manual_merge' ? 'Manual merge confirmed from Inspector comparison' : undefined,
-                expectedRev != null ? { expectedRev } : undefined,
-              );
-              await refreshProjectState(projectId, activePartId, activeAsmId);
             } catch (err) {
               handleProblem(err);
             }
@@ -1321,8 +1236,13 @@ export function App() {
           {offline ? dict.syncStatusOffline : dict.syncStatusOnline}
         </button>
         <span className="os-mono" data-testid="outbox-count">
-          {dict.labelOfflineQueue}: {outbox.length}
+          {dict.labelOfflineQueue}: {ownEntries.length}
         </span>
+        {attentionCount > 0 && (
+          <button className="btn btn-danger btn-sm" data-testid="conflict-indicator" onClick={() => setInspectorTab('revs')}>
+            <AlertTriangle size={11} /> {dict.conflict.indicator}: {attentionCount}
+          </button>
+        )}
         <span className="os-mono" data-testid="almaty-clock">
           {formatDateAlmaty(nowIso, locale)} (Asia/Almaty)
         </span>

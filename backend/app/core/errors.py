@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 
 
 class ProblemError(Exception):
@@ -111,4 +112,19 @@ def register_exception_handlers(app: FastAPI) -> None:
             detail=str(exc.errors()[:3]),
             allowed_action="Correct the invalid fields or units and resubmit.",
             trace_id=get_trace_id(request),
+        )
+
+    @app.exception_handler(OperationalError)
+    async def _handle_db_busy(request: Request, exc: OperationalError) -> JSONResponse:
+        # SQLite gives up waiting for another writer after busy_timeout: nothing was written
+        if "database is locked" not in str(exc.orig):
+            raise exc
+        return problem_response(
+            status=503,
+            code="DATABASE_BUSY",
+            title="Database is busy",
+            detail="Another write is still in progress. Nothing was written by this request.",
+            allowed_action="Repeat the same request with the same Idempotency-Key.",
+            trace_id=get_trace_id(request),
+            headers={"Retry-After": "1"},
         )

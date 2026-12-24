@@ -30,6 +30,7 @@ echo "=== [7/9] PERF-01/02/03 honest benchmarks (real HTTP ack + uncached + incr
 
 echo "=== [8/9] Strict Offline Playwright UI-04 E2E acceptance ==="
 .venv/bin/python e2e/test_ui_acceptance.py
+.venv/bin/pytest e2e/test_conflict_recovery.py -q --tb=short
 
 echo "=== [9/9] QA evidence pack, SPDX SBOM, SHA256SUMS, Ed25519 sign & independent verify ==="
 .venv/bin/python scripts/generate_qa_evidence.py

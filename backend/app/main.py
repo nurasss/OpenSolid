@@ -17,7 +17,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.cad.assembly_solver import Mate, Occurrence, RigidTransform, solve_assembly
@@ -72,7 +72,6 @@ from app.db import session as db_sess
 from app.db.models import (
     Artifact,
     Comment,
-    ConflictRecord,
     DiagnosticQuarantine,
     ExternalIdMapping,
     Membership,
@@ -84,12 +83,20 @@ from app.db.models import (
 from app.db.session import Base, get_db
 from app.services.revision_service import (
     IMMUTABLE_STATUSES,
+    ConcurrentWriteError,
     apply_impact_decision,
     build_impact_preview,
+    claim_snapshot_write,
     commit_revision_transaction,
     compute_geometry_hash,
+    concurrent_write_problem,
     create_conflict,
+    list_visible_conflicts,
+    load_conflict_for_edit,
+    refresh_conflict,
     resolve_conflict,
+    serialize_conflict,
+    snapshot_version_of,
     transition_revision_status,
     unpublish_artifact,
 )
@@ -230,6 +237,125 @@ def _ensure_rev_immutable_guard(art: Artifact, rev_row: Revision, trace_id: str,
             "Create a new draft revision via POST /v1/artifacts/{id}/revisions or pass preview=true.",
             trace_id=trace_id,
         )
+
+
+def _parse_preconditions(
+    principal: Principal,
+    if_match: str | None,
+    x_snapshot_version: str | None,
+    payload: dict[str, Any],
+) -> tuple[int | None, int | None]:
+    """Return (expected_rev, expected_snapshot_version); headers win over body fields."""
+    raw_rev = if_match if if_match is not None else payload.get("expectedRev")
+    try:
+        expected_rev = parse_if_match_rev(str(raw_rev)) if raw_rev is not None else None
+    except ValueError as exc:
+        raise ProblemError(
+            422,
+            "INVALID_IF_MATCH",
+            "Invalid If-Match header",
+            str(exc),
+            'Provide a valid integer revision tag (e.g. "1").',
+            trace_id=principal.trace_id,
+        ) from exc
+    raw_ver = x_snapshot_version if x_snapshot_version is not None else payload.get("expectedSnapshotVersion")
+    try:
+        expected_ver = int(str(raw_ver).strip('"')) if raw_ver is not None else None
+    except ValueError as exc:
+        raise ProblemError(
+            422,
+            "INVALID_SNAPSHOT_VERSION",
+            "Invalid X-Snapshot-Version header",
+            str(exc),
+            "Provide an integer snapshot version.",
+            trace_id=principal.trace_id,
+        ) from exc
+    return expected_rev, expected_ver
+
+
+def _record_edit_conflict(
+    db: Session,
+    principal: Principal,
+    artifact_id: str,
+    base_rev: int | None,
+    base_snapshot_version: int | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep a rejected edit next to the current server state and commit it (SYNC-13)."""
+    art = _get_artifact_or_404(db, principal, artifact_id)
+    db.refresh(art)
+    server_row = _get_latest_revision(db, art)
+    db.refresh(server_row)
+    base_rev = art.current_rev if base_rev is None else base_rev
+    base_row = db.execute(
+        select(Revision).where(Revision.artifact_id == art.artifact_id, Revision.rev == base_rev)
+    ).scalar_one_or_none()
+    # A rebuild edits the revision in place, so the older state of the SAME revision no longer exists.
+    # Report an unknown base instead of passing the server state off as the common ancestor.
+    base_overwritten = (
+        base_rev == art.current_rev
+        and base_snapshot_version is not None
+        and base_snapshot_version != snapshot_version_of(art)
+    )
+    base_snapshot = base_row.snapshot if base_row is not None and not base_overwritten else {}
+    if isinstance(payload.get("snapshot"), dict):
+        local_snapshot = payload["snapshot"]
+    else:
+        local_snapshot = dict(base_snapshot or server_row.snapshot)
+        for key in ("features", "sketches"):
+            if payload.get(key) is not None:
+                local_snapshot[key] = payload[key]
+    cfl = create_conflict(
+        db,
+        principal.org_id,
+        art,
+        author_id=principal.user_id,
+        base_rev=base_rev,
+        base_snapshot_version=base_snapshot_version,
+        base_snapshot=base_snapshot,
+        local_snapshot=local_snapshot,
+        server_snapshot=server_row.snapshot,
+    )
+    db.commit()
+    _cfl, ctx, art = load_conflict_for_edit(db, principal, cfl.conflict_id)
+    return serialize_conflict(cfl, ctx, art)
+
+
+def _edit_conflict_problem(
+    db: Session,
+    principal: Principal,
+    artifact_id: str,
+    base_rev: int | None,
+    base_snapshot_version: int | None,
+    payload: dict[str, Any],
+) -> ProblemError:
+    cfl = _record_edit_conflict(db, principal, artifact_id, base_rev, base_snapshot_version, payload)
+    return ProblemError(
+        412,
+        "PRECONDITION_FAILED",
+        "Base revision or snapshot version has changed",
+        (
+            f"Expected rev={base_rev}/snap={base_snapshot_version}, "
+            f"but server is rev={cfl['serverRev']}/snap={cfl['serverSnapshotVersion']}. "
+            f"Conflict '{cfl['conflictId']}' recorded."
+        ),
+        "Open Conflict Review to compare, save a copy, or manually merge.",
+        trace_id=principal.trace_id,
+        diagnostics={
+            "conflictId": cfl["conflictId"],
+            "serverRev": cfl["serverRev"],
+            "serverSnapshotVersion": cfl["serverSnapshotVersion"],
+        },
+    )
+
+
+def _claim_or_409(db: Session, principal: Principal, art: Artifact) -> int:
+    """Bump snapshot_version for in-place edits so that open comparisons become stale."""
+    try:
+        return claim_snapshot_write(db, art)[1]
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise concurrent_write_problem(principal, art.artifact_id) from exc
 
 
 def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[str, Any]:
@@ -603,6 +729,7 @@ def create_revision(
     artifact_id: str,
     payload: dict[str, Any],
     if_match: str | None = Header(default=None, alias="If-Match"),
+    x_snapshot_version: str | None = Header(default=None, alias="X-Snapshot-Version"),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     prefer: str | None = Header(default=None, alias="Prefer"),
     principal: Principal = Depends(get_principal),
@@ -627,45 +754,13 @@ def create_revision(
         code, body = replayed
         return JSONResponse(status_code=code, content={**body, "replayed": True})
 
-    # 3. If-Match base revision check ONLY for new operations
-    if if_match is not None:
-        try:
-            expected_rev = parse_if_match_rev(if_match)
-        except ValueError as exc:
-            raise ProblemError(
-                422,
-                "INVALID_IF_MATCH",
-                "Invalid If-Match header",
-                str(exc),
-                "Provide a valid integer revision tag (e.g. \"1\").",
-                trace_id=principal.trace_id,
-            ) from exc
-        if expected_rev is not None and expected_rev != art.current_rev:
-            # Record 3-way conflict (SYNC-13) if snapshot supplied
-            curr_rev = _get_latest_revision(db, art)
-            base_rev_row = db.execute(
-                select(Revision).where(Revision.artifact_id == art.artifact_id, Revision.rev == expected_rev)
-            ).scalar_one_or_none()
-            cfl = create_conflict(
-                db,
-                principal.org_id,
-                art.artifact_id,
-                base_rev=expected_rev,
-                server_rev=art.current_rev,
-                base_snapshot=base_rev_row.snapshot if base_rev_row else {},
-                local_snapshot=payload.get("snapshot", {}),
-                server_snapshot=curr_rev.snapshot,
-            )
-            db.commit()
-            raise ProblemError(
-                412,
-                "PRECONDITION_FAILED",
-                "Base revision has changed",
-                f"Expected rev {expected_rev}, but current rev is {art.current_rev}. Conflict '{cfl.conflict_id}' recorded.",
-                "Open Conflict Review to compare, save a new copy, or manually merge.",
-                trace_id=principal.trace_id,
-                diagnostics={"conflictId": cfl.conflict_id, "serverRev": art.current_rev},
-            )
+    # 3. Base revision / snapshot version check ONLY for new operations
+    expected_rev, expected_ver = _parse_preconditions(principal, if_match, x_snapshot_version, {})
+    if (expected_rev is not None and expected_rev != art.current_rev) or (
+        expected_ver is not None and expected_ver != snapshot_version_of(art)
+    ):
+        raise _edit_conflict_problem(db, principal, artifact_id, expected_rev, expected_ver, payload)
+    observed_rev, observed_ver = art.current_rev, snapshot_version_of(art)
 
     # Async queue mode (202 Accepted) — persist FULL command payload & conditions for worker!
     if prefer and "respond-async" in prefer.lower():
@@ -677,6 +772,7 @@ def create_revision(
             payload={
                 "artifactId": art.artifact_id,
                 "expectedRev": art.current_rev,
+                "expectedSnapshotVersion": snapshot_version_of(art),
                 "snapshot": snapshot,
                 "metrics": payload.get("metrics", {}),
                 "idempotencyKey": idempotency_key,
@@ -710,16 +806,26 @@ def create_revision(
             metrics = rep.body.to_metrics_dict()
             ghash = compute_geometry_hash(metrics, snapshot=snapshot)
 
-    resp_body = commit_revision_transaction(
-        db,
-        principal,
-        art,
-        snapshot,
-        metrics=metrics,
-        release_blocked=release_blocked,
-        geometry_hash=ghash,
-        idempotency_key=idempotency_key,
-    )
+    try:
+        resp_body = commit_revision_transaction(
+            db,
+            principal,
+            art,
+            snapshot,
+            metrics=metrics,
+            release_blocked=release_blocked,
+            geometry_hash=ghash,
+            idempotency_key=idempotency_key,
+        )
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        replayed = check_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, principal.trace_id)
+        if replayed is not None:
+            code, body = replayed
+            return JSONResponse(status_code=code, content={**body, "replayed": True})
+        if expected_rev is None and expected_ver is None:
+            raise concurrent_write_problem(principal, artifact_id) from exc
+        raise _edit_conflict_problem(db, principal, artifact_id, observed_rev, observed_ver, payload) from exc
     store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 201, resp_body)
     db.commit()
     return JSONResponse(
@@ -803,83 +909,12 @@ def api_rebuild_part(
                 _code, body = replayed
                 return {**body, "replayed": True}
 
-        # 2. Check expected revision (If-Match header OR body expectedRev)
-        expected_rev: int | None = None
-        if if_match is not None:
-            try:
-                expected_rev = parse_if_match_rev(if_match)
-            except ValueError as exc:
-                raise ProblemError(
-                    422,
-                    "INVALID_IF_MATCH",
-                    "Invalid If-Match header",
-                    str(exc),
-                    'Provide a valid integer revision tag (e.g. "1").',
-                    trace_id=principal.trace_id,
-                ) from exc
-        elif payload.get("expectedRev") is not None:
-            expected_rev = int(payload["expectedRev"])
-
-        expected_snap_ver: int | None = None
-        if x_snapshot_version is not None:
-            try:
-                expected_snap_ver = int(x_snapshot_version.strip('"'))
-            except ValueError as exc:
-                raise ProblemError(
-                    422,
-                    "INVALID_SNAPSHOT_VERSION",
-                    "Invalid X-Snapshot-Version header",
-                    str(exc),
-                    "Provide an integer snapshot version.",
-                    trace_id=principal.trace_id,
-                ) from exc
-        elif payload.get("expectedSnapshotVersion") is not None:
-            expected_snap_ver = int(payload["expectedSnapshotVersion"])
-
-        cur_snap_ver = int(getattr(art, "snapshot_version", 1) or 1)
-        rev_mismatch = expected_rev is not None and expected_rev != art.current_rev
-        snap_mismatch = expected_snap_ver is not None and expected_snap_ver != cur_snap_ver
-        if rev_mismatch or snap_mismatch:
-            base_row = (
-                db.execute(
-                    select(Revision).where(
-                        Revision.artifact_id == art.artifact_id,
-                        Revision.rev == expected_rev,
-                    )
-                ).scalar_one_or_none()
-                if expected_rev is not None
-                else None
-            )
-            local_snap = dict(rev_row.snapshot)
-            local_snap["features"] = raw_features
-            cfl = create_conflict(
-                db,
-                principal.org_id,
-                art.artifact_id,
-                base_rev=expected_rev if expected_rev is not None else art.current_rev,
-                server_rev=art.current_rev,
-                base_snapshot=base_row.snapshot if base_row else {},
-                local_snapshot=local_snap,
-                server_snapshot=rev_row.snapshot,
-            )
-            db.commit()
-            raise ProblemError(
-                412,
-                "PRECONDITION_FAILED",
-                "Base revision or snapshot version has changed",
-                (
-                    f"Expected rev={expected_rev}/snap={expected_snap_ver}, "
-                    f"but server is rev={art.current_rev}/snap={cur_snap_ver}. "
-                    f"Conflict '{cfl.conflict_id}' recorded."
-                ),
-                "Open Conflict Review to compare, save a copy, or manually merge.",
-                trace_id=principal.trace_id,
-                diagnostics={
-                    "conflictId": cfl.conflict_id,
-                    "serverRev": art.current_rev,
-                    "serverSnapshotVersion": cur_snap_ver,
-                },
-            )
+        # 2. Check expected revision and snapshot version (headers OR body fields)
+        expected_rev, expected_ver = _parse_preconditions(principal, if_match, x_snapshot_version, payload)
+        if (expected_rev is not None and expected_rev != art.current_rev) or (
+            expected_ver is not None and expected_ver != snapshot_version_of(art)
+        ):
+            raise _edit_conflict_problem(db, principal, artifact_id, expected_rev, expected_ver, payload)
 
     feats = [Feature.from_dict(f) for f in raw_features]
     cache = PartRebuildCache() if preview_only else _PART_CACHES.setdefault((art.artifact_id, rev_row.rev), PartRebuildCache())
@@ -907,54 +942,22 @@ def api_rebuild_part(
         resp["geometryHash"] = compute_geometry_hash(metrics, snapshot=snap_preview)
 
     if not preview_only:
-        observed_rev = art.current_rev
-        observed_snap_ver = int(getattr(art, "snapshot_version", 1) or 1)
-        new_snap_ver = observed_snap_ver + 1
-        cas_res = db.execute(
-            update(Artifact)
-            .where(
-                Artifact.artifact_id == art.artifact_id,
-                Artifact.org_id == principal.org_id,
-                Artifact.current_rev == observed_rev,
-                Artifact.snapshot_version == observed_snap_ver,
-            )
-            .values(snapshot_version=new_snap_ver)
-        )
-        if cas_res.rowcount != 1:
+        observed_rev, observed_ver = art.current_rev, snapshot_version_of(art)
+        try:
+            _rev, new_snap_ver = claim_snapshot_write(db, art)
+        except ConcurrentWriteError as exc:
             db.rollback()
-            fresh_art = _get_artifact_or_404(db, principal, artifact_id)
-            fresh_rev = _get_latest_revision(db, fresh_art)
-            cfl = create_conflict(
-                db,
-                principal.org_id,
-                fresh_art.artifact_id,
-                base_rev=observed_rev,
-                server_rev=fresh_art.current_rev,
-                base_snapshot=rev_row.snapshot,
-                local_snapshot=snap_preview,
-                server_snapshot=fresh_rev.snapshot,
+            # The winner may be a parallel copy of this very request
+            replayed = check_idempotency(
+                db, principal.org_id, scope, idempotency_key, fingerprint, principal.trace_id
             )
-            db.commit()
-            raise ProblemError(
-                412,
-                "PRECONDITION_FAILED",
-                "Concurrent modification detected during rebuild",
-                (
-                    f"Artifact changed concurrently from rev={observed_rev}/snap={observed_snap_ver} "
-                    f"to rev={fresh_art.current_rev}/snap={fresh_art.snapshot_version}. "
-                    f"Conflict '{cfl.conflict_id}' recorded."
-                ),
-                "Open Conflict Review to compare, save a copy, or manually merge.",
-                trace_id=principal.trace_id,
-                diagnostics={
-                    "conflictId": cfl.conflict_id,
-                    "serverRev": fresh_art.current_rev,
-                    "serverSnapshotVersion": int(getattr(fresh_art, "snapshot_version", 1) or 1),
-                },
-            )
+            if replayed is not None:
+                return {**replayed[1], "replayed": True}
+            raise _edit_conflict_problem(
+                db, principal, artifact_id, observed_rev, observed_ver, payload
+            ) from exc
         rev_row.snapshot = snap_preview
         rev_row.release_blocked = rep.release_blocked
-        art.snapshot_version = new_snap_ver
         resp["snapshotVersion"] = new_snap_ver
         resp["rev"] = observed_rev
         if rep.body is not None:
@@ -1009,9 +1012,10 @@ def api_rebind_part(
 
     snap = dict(rev_row.snapshot)
     snap["features"] = [f.to_dict() for f in feats]
+    new_ver = _claim_or_409(db, principal, art)
     rev_row.snapshot = snap
     rev_row.release_blocked = rep.release_blocked
-    out: dict[str, Any] = {"rebuild": rep.to_dict()}
+    out: dict[str, Any] = {"rebuild": rep.to_dict(), "snapshotVersion": new_ver}
     if rep.body is not None:
         metrics = rep.body.to_metrics_dict()
         ghash = compute_geometry_hash(metrics, snapshot=snap)
@@ -1324,6 +1328,7 @@ def api_add_occurrence(
     }
     occs.append(new_occ)
     snap["occurrences"] = occs
+    _claim_or_409(db, principal, art)
     rev_row.snapshot = snap
     log_audit(db, principal, "assembly.occurrence.add", "artifact", art.artifact_id, new_rev=art.current_rev, meta={"occId": occ_id, "partId": part_id, "partRev": part_rev})
     db.commit()
@@ -1355,6 +1360,7 @@ def api_update_occurrence(
         if k in payload:
             found[k] = payload[k]
     snap["occurrences"] = occs
+    _claim_or_409(db, principal, art)
     rev_row.snapshot = snap
     db.commit()
     return found
@@ -1631,22 +1637,52 @@ def api_list_conflicts(
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    rows = db.execute(select(ConflictRecord).where(ConflictRecord.org_id == principal.org_id)).scalars().all()
-    return [
-        {
-            "conflictId": c.conflict_id,
-            "artifactId": c.artifact_id,
-            "baseRev": c.base_rev,
-            "serverRev": c.server_rev,
-            "baseSnapshot": c.base_snapshot,
-            "localSnapshot": c.local_snapshot,
-            "serverSnapshot": c.server_snapshot,
-            "status": c.status,
-            "resolutionArtifactId": c.resolution_artifact_id,
-            "resolutionNote": c.resolution_note,
-        }
-        for c in rows
-    ]
+    """Only the author sees a rejected edit, and only while their role still allows reading drafts."""
+    return list_visible_conflicts(db, principal)
+
+
+@app.post("/v1/artifacts/{artifact_id}/conflicts", status_code=201)
+def api_open_conflict(
+    artifact_id: str,
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Compare a preserved local edit with the server without trying to apply it.
+
+    Used for edits that were refused without a conflict record (e.g. 409 REVISION_IMMUTABLE) or whose
+    conflict was closed elsewhere. Repeating the call returns the same open conflict.
+    """
+    require_permission(principal, "edit")
+    if not isinstance(payload.get("snapshot"), dict) and not isinstance(payload.get("features"), list):
+        raise ProblemError(
+            422,
+            "LOCAL_EDIT_REQUIRED",
+            "Local edit required",
+            "Provide the local edit as 'features' or a full 'snapshot'.",
+            "Send the preserved edit and retry.",
+            trace_id=principal.trace_id,
+        )
+    base_rev, base_ver = _parse_preconditions(
+        principal,
+        None,
+        None,
+        {"expectedRev": payload.get("baseRev"), "expectedSnapshotVersion": payload.get("baseSnapshotVersion")},
+    )
+    return _record_edit_conflict(db, principal, artifact_id, base_rev, base_ver, payload)
+
+
+@app.post("/v1/conflicts/{conflict_id}/refresh")
+def api_refresh_conflict(
+    conflict_id: str,
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Start a new comparison of the same local edit with the latest server state."""
+    cfl, _ctx, art = load_conflict_for_edit(db, principal, conflict_id)
+    res = refresh_conflict(db, principal, cfl, art)
+    db.commit()
+    return res
 
 
 @app.post("/v1/conflicts/{conflict_id}/resolve")
@@ -1655,48 +1691,61 @@ def api_resolve_conflict(
     payload: dict[str, Any],
     if_match: str | None = Header(default=None, alias="If-Match"),
     x_snapshot_version: str | None = Header(default=None, alias="X-Snapshot-Version"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    cfl = db.execute(
-        select(ConflictRecord).where(
-            ConflictRecord.org_id == principal.org_id,
-            ConflictRecord.conflict_id == conflict_id,
-        )
-    ).scalar_one_or_none()
-    if cfl is None:
-        raise ProblemError(404, "CONFLICT_NOT_FOUND", "Conflict not found", f"'{conflict_id}' not found.", "Check ID.", trace_id=principal.trace_id)
-
-    if_match_rev: int | None = None
-    if if_match is not None:
-        try:
-            if_match_rev = parse_if_match_rev(if_match)
-        except ValueError as exc:
-            raise ProblemError(422, "INVALID_IF_MATCH", "Invalid If-Match header", str(exc), 'Provide an integer revision tag (e.g. "2").', trace_id=principal.trace_id) from exc
-    elif payload.get("expectedRev") is not None:
-        if_match_rev = int(payload["expectedRev"])
-
-    expected_snap_ver: int | None = None
-    if x_snapshot_version is not None:
-        try:
-            expected_snap_ver = int(x_snapshot_version.strip('"'))
-        except ValueError as exc:
-            raise ProblemError(422, "INVALID_SNAPSHOT_VERSION", "Invalid X-Snapshot-Version header", str(exc), "Provide an integer snapshot version.", trace_id=principal.trace_id) from exc
-    elif payload.get("expectedSnapshotVersion") is not None:
-        expected_snap_ver = int(payload["expectedSnapshotVersion"])
-
-    res = resolve_conflict(
-        db,
-        principal,
-        cfl,
-        str(payload["action"]),
-        payload.get("mergedSnapshot"),
-        str(payload.get("note", "")),
-        if_match_rev=if_match_rev,
-        expected_snapshot_version=expected_snap_ver,
+    cfl, ctx, art = load_conflict_for_edit(db, principal, conflict_id)
+    expected_rev, expected_ver = _parse_preconditions(principal, if_match, x_snapshot_version, payload)
+    action = str(payload.get("action", ""))
+    scope = f"POST:/v1/conflicts/{conflict_id}/resolve"
+    fingerprint = compute_semantic_fingerprint(
+        {
+            "action": action,
+            "mergedSnapshot": payload.get("mergedSnapshot"),
+            "expectedRev": expected_rev,
+            "expectedSnapshotVersion": expected_ver,
+        }
     )
-    db.commit()
-    return res
+
+    def replay() -> dict[str, Any] | None:
+        stored = check_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, principal.trace_id)
+        return {**stored[1], "replayed": True} if stored is not None else None
+
+    if (replayed := replay()) is not None:
+        return replayed
+    try:
+        res = resolve_conflict(
+            db,
+            principal,
+            cfl,
+            ctx,
+            art,
+            action,
+            payload.get("mergedSnapshot"),
+            str(payload.get("note") or ""),
+            if_match_rev=expected_rev,
+            expected_snapshot_version=expected_ver,
+        )
+        store_idempotency(db, principal.org_id, scope, idempotency_key, fingerprint, 200, res)
+        db.commit()
+        return res
+    except ProblemError as exc:
+        # A parallel copy of this very request may have closed the conflict first
+        if exc.code == "CONFLICT_ALREADY_RESOLVED" and (replayed := replay()) is not None:
+            return replayed
+        raise
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise ProblemError(
+            412,
+            "CONFLICT_STALE",
+            "Server state changed while the merge was being saved",
+            f"'{art.artifact_id}' was changed by another request. The conflict stays open and nothing was written.",
+            "Refresh and perform a fresh comparison against the latest server revision before merging.",
+            trace_id=principal.trace_id,
+            diagnostics={"conflictId": conflict_id},
+        ) from exc
 
 
 # ---------------- Comments, Audit (SEC-04), Diagnostics, Memberships ----------------

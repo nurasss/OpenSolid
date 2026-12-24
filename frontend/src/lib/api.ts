@@ -2,6 +2,7 @@ import type {
   ArtifactData,
   AuditItem,
   BomLine,
+  ConflictItem,
   FaceLoopsData,
   OccurrenceItem,
   ProblemJson,
@@ -191,12 +192,14 @@ export const api = {
     artifactId: string,
     snapshot: unknown,
     ifMatchRev: number,
+    snapshotVersion: number,
     idempotencyKey: string,
   ) =>
     reqJson<Record<string, unknown>>(`/v1/artifacts/${artifactId}/revisions`, auth, {
       method: 'POST',
       headers: {
         'If-Match': `"${ifMatchRev}"`,
+        'X-Snapshot-Version': String(snapshotVersion),
         'Idempotency-Key': idempotencyKey,
       },
       body: JSON.stringify({ snapshot }),
@@ -296,38 +299,43 @@ export const api = {
       body: JSON.stringify({ decision, reason }),
     }),
 
-  listConflicts: (auth: ApiAuth) =>
-    reqJson<
-      {
-        conflictId: string;
-        artifactId: string;
-        baseRev: number;
-        serverRev: number;
-        status: string;
-        baseSnapshot: unknown;
-        localSnapshot: unknown;
-        serverSnapshot: unknown;
-      }[]
-    >('/v1/conflicts', auth),
+  listConflicts: (auth: ApiAuth) => reqJson<ConflictItem[]>('/v1/conflicts', auth),
 
+  /** Compare a preserved edit with the server without trying to apply it */
+  openConflict: (
+    auth: ApiAuth,
+    artifactId: string,
+    edit: { features?: unknown[]; sketches?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
+  ) =>
+    reqJson<ConflictItem>(`/v1/artifacts/${artifactId}/conflicts`, auth, {
+      method: 'POST',
+      body: JSON.stringify(edit),
+    }),
+
+  refreshConflict: (auth: ApiAuth, conflictId: string) =>
+    reqJson<ConflictItem>(`/v1/conflicts/${conflictId}/refresh`, auth, { method: 'POST' }),
+
+  /** Always sends the server state the user actually compared with */
   resolveConflict: (
     auth: ApiAuth,
-    conflictId: string,
-    action: string,
+    conflict: ConflictItem,
+    action: 'save_copy' | 'manual_merge',
+    idempotencyKey: string,
     mergedSnapshot?: unknown,
-    note?: string,
-    opts?: { expectedRev?: number },
   ) =>
-    reqJson<Record<string, unknown>>(`/v1/conflicts/${conflictId}/resolve`, auth, {
-      method: 'POST',
-      headers: opts?.expectedRev != null ? { 'If-Match': `"${opts.expectedRev}"` } : undefined,
-      body: JSON.stringify({
-        action,
-        mergedSnapshot,
-        note,
-        ...(opts?.expectedRev != null ? { expectedRev: opts.expectedRev } : {}),
-      }),
-    }),
+    reqJson<{ status: string; newArtifactId?: string; artifactId?: string; rev?: number }>(
+      `/v1/conflicts/${conflict.conflictId}/resolve`,
+      auth,
+      {
+        method: 'POST',
+        headers: {
+          'If-Match': `"${conflict.serverRev}"`,
+          'X-Snapshot-Version': String(conflict.serverSnapshotVersion ?? 0),
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify({ action, mergedSnapshot }),
+      },
+    ),
 
   listAudit: (auth: ApiAuth) => reqJson<AuditItem[]>('/v1/audit?limit=100', auth),
 

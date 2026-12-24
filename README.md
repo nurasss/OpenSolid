@@ -12,6 +12,7 @@
 3. **Усиление серверной безопасности (`AUTH-01/03`, `OPS-01`)**: в [security.py](backend/app/core/security.py) и [main.py](backend/app/main.py) серверный режим (`OPENSOLID_LOCAL_MODE=false`) требует непустой не-dev `OPENSOLID_SESSION_SECRET`, запрещает автосид демоданных, запрещает выдачу сессии по голым `orgId`/`userId` (`403 OIDC_REQUIRED`), проверяет `user.is_active` и отзыв токенов (`/v1/auth/logout`). Добавлен `/readyz` с проверкой БД.
 4. **Реальный установщик Linux `.deb` + Desktop Tauri v2 v1.2.0**: [scripts/build_deb.sh](scripts/build_deb.sh) собирает `dist/opensolid-desktop_1.2.0_amd64.deb` (`2.3 MB`, WebKit2GTK 4.1, Tauri v2, без `__pycache__`).
 5. **Все 5 исходных тестов ревью `5bde5d3`** сохранены побайтно (`SHA-256: 5191994e...`) и проходятся в отдельном процессе pytest.
+6. **Конфликты правок (`SLD-CONFLICT`, исправление R2-01 после RC3)**: отклонённая с `409`/`412`/`403` правка сначала записывается в локальную очередь и переживает перезапуск. [ConflictPanel.tsx](frontend/src/components/ConflictPanel.tsx) показывает обе версии и требует явного выбора по каждому отличию. Слияние действительно только для той ревизии и версии снимка, с которыми сравнивали, иначе `412 CONFLICT_STALE` и новое сравнение (`POST /v1/conflicts/{id}/refresh`). Чужую правку не видит никто, кроме автора. Записи RC3 без автора доступны только администратору. Миграция: [0004_conflict_context.py](backend/alembic/versions/0004_conflict_context.py). Браузерная проверка: `pytest e2e/test_conflict_recovery.py`.
 
 ## Быстрый старт и установка
 ```bash

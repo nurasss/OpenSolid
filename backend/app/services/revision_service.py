@@ -7,13 +7,13 @@ import json
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import CursorResult, Update, select, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_audit
 from app.core.errors import ProblemError
 from app.core.security import Principal, require_permission
-from app.db.models import Artifact, ConflictRecord, OutboxEvent, Revision, Transfer
+from app.db.models import Artifact, ConflictContext, ConflictRecord, OutboxEvent, Revision, Transfer
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"in_review"},
@@ -343,20 +343,94 @@ def apply_impact_decision(
     }
 
 
+def _updated_one(db: Session, stmt: Update) -> bool:
+    """Run a compare-and-set UPDATE and tell whether this request won it."""
+    res = db.execute(stmt.execution_options(synchronize_session=False))
+    return isinstance(res, CursorResult) and res.rowcount == 1
+
+
+def snapshot_version_of(artifact: Artifact) -> int:
+    return int(getattr(artifact, "snapshot_version", 1) or 1)
+
+
+class ConcurrentWriteError(Exception):
+    """The artifact moved on between reading it and writing it. Caller must roll back."""
+
+
+def claim_snapshot_write(db: Session, artifact: Artifact, *, new_revision: bool = False) -> tuple[int, int]:
+    """Atomically move (current_rev, snapshot_version) forward from the values this request observed.
+
+    Every write of a snapshot goes through here, so exactly one of several concurrent writers wins.
+    Returns the new (rev, snapshot_version); raises ConcurrentWriteError for the losers.
+    """
+    rev, ver = artifact.current_rev, snapshot_version_of(artifact)
+    new_rev = rev + 1 if new_revision else rev
+    if not _updated_one(
+        db,
+        update(Artifact)
+        .where(
+            Artifact.artifact_id == artifact.artifact_id,
+            Artifact.org_id == artifact.org_id,
+            Artifact.current_rev == rev,
+            Artifact.snapshot_version == ver,
+        )
+        .values(current_rev=new_rev, snapshot_version=ver + 1),
+    ):
+        raise ConcurrentWriteError(artifact.artifact_id)
+    artifact.current_rev = new_rev
+    artifact.snapshot_version = ver + 1
+    return new_rev, ver + 1
+
+
+def concurrent_write_problem(principal: Principal, artifact_id: str) -> ProblemError:
+    return ProblemError(
+        409,
+        "CONCURRENT_WRITE",
+        "Document was changed by another request",
+        f"'{artifact_id}' was changed while this request was being processed. Nothing was written.",
+        "Reload the latest state, review it and repeat the operation.",
+        trace_id=principal.trace_id,
+    )
+
+
 def create_conflict(
     db: Session,
     org_id: str,
-    artifact_id: str,
+    artifact: Artifact,
+    *,
+    author_id: str,
     base_rev: int,
-    server_rev: int,
+    base_snapshot_version: int | None,
     base_snapshot: dict[str, Any],
     local_snapshot: dict[str, Any],
     server_snapshot: dict[str, Any],
 ) -> ConflictRecord:
+    """Record a rejected edit together with its author, project and the compared server version.
+
+    Repeating the same rejected edit against the same server state returns the open record.
+    """
+    server_rev, server_ver = artifact.current_rev, snapshot_version_of(artifact)
+    same = db.execute(
+        select(ConflictRecord)
+        .join(ConflictContext, ConflictContext.conflict_id == ConflictRecord.conflict_id)
+        .where(
+            ConflictRecord.org_id == org_id,
+            ConflictRecord.artifact_id == artifact.artifact_id,
+            ConflictRecord.status == "open",
+            ConflictRecord.base_rev == base_rev,
+            ConflictRecord.server_rev == server_rev,
+            ConflictContext.author_id == author_id,
+            ConflictContext.server_snapshot_version == server_ver,
+        )
+    ).scalars().all()
+    for existing in same:
+        if existing.local_snapshot == local_snapshot:
+            return existing
+
     rec = ConflictRecord(
         conflict_id=f"cfl-{uuid.uuid4().hex[:10]}",
         org_id=org_id,
-        artifact_id=artifact_id,
+        artifact_id=artifact.artifact_id,
         base_rev=base_rev,
         server_rev=server_rev,
         base_snapshot=base_snapshot,
@@ -366,7 +440,202 @@ def create_conflict(
     )
     db.add(rec)
     db.flush()
+    db.add(
+        ConflictContext(
+            conflict_id=rec.conflict_id,
+            org_id=org_id,
+            project_id=artifact.project_id,
+            author_id=author_id,
+            base_snapshot_version=base_snapshot_version,
+            server_snapshot_version=server_ver,
+        )
+    )
+    db.flush()
     return rec
+
+
+def conflict_visible_to(principal: Principal, context: ConflictContext | None) -> bool:
+    """A conflict holds an unpublished draft: it needs current draft access AND authorship.
+
+    Records without a context (rc3 and earlier) have an unknown author, so only an
+    organization administrator may open them.
+    """
+    if not principal.has_perm("read_draft"):
+        return False
+    if context is None:
+        return principal.has_perm("admin_members")
+    return context.org_id == principal.org_id and context.author_id == principal.user_id
+
+
+def _comparison_is_current(
+    conflict: ConflictRecord, context: ConflictContext | None, artifact: Artifact
+) -> bool:
+    return (
+        context is not None
+        and conflict.server_rev == artifact.current_rev
+        and context.server_snapshot_version == snapshot_version_of(artifact)
+    )
+
+
+def serialize_conflict(
+    conflict: ConflictRecord, context: ConflictContext | None, artifact: Artifact
+) -> dict[str, Any]:
+    return {
+        "conflictId": conflict.conflict_id,
+        "artifactId": conflict.artifact_id,
+        "artifactTitle": artifact.title,
+        "projectId": context.project_id if context else artifact.project_id,
+        "authorId": context.author_id if context else None,
+        "baseRev": conflict.base_rev,
+        "baseSnapshotVersion": context.base_snapshot_version if context else None,
+        "serverRev": conflict.server_rev,
+        "serverSnapshotVersion": context.server_snapshot_version if context else None,
+        "currentRev": artifact.current_rev,
+        "currentSnapshotVersion": snapshot_version_of(artifact),
+        "comparisonStale": conflict.status == "open" and not _comparison_is_current(conflict, context, artifact),
+        "baseSnapshot": conflict.base_snapshot,
+        "localSnapshot": conflict.local_snapshot,
+        "serverSnapshot": conflict.server_snapshot,
+        "status": conflict.status,
+        "resolutionArtifactId": conflict.resolution_artifact_id,
+        "resolutionNote": conflict.resolution_note,
+    }
+
+
+def list_visible_conflicts(db: Session, principal: Principal) -> list[dict[str, Any]]:
+    if not principal.has_perm("read_draft"):
+        return []
+    rows = db.execute(
+        select(ConflictRecord, ConflictContext, Artifact)
+        .join(Artifact, Artifact.artifact_id == ConflictRecord.artifact_id)
+        .outerjoin(ConflictContext, ConflictContext.conflict_id == ConflictRecord.conflict_id)
+        .where(ConflictRecord.org_id == principal.org_id, Artifact.org_id == principal.org_id)
+        .order_by(ConflictRecord.created_at, ConflictRecord.conflict_id)
+    ).all()
+    return [serialize_conflict(c, ctx, art) for c, ctx, art in rows if conflict_visible_to(principal, ctx)]
+
+
+def _conflict_not_found_problem(principal: Principal, conflict_id: str) -> ProblemError:
+    return ProblemError(
+        404,
+        "CONFLICT_NOT_FOUND",
+        "Conflict not found",
+        f"'{conflict_id}' not found.",
+        "Check the conflict ID and the signed-in user.",
+        trace_id=principal.trace_id,
+    )
+
+
+def load_conflict_for_edit(
+    db: Session, principal: Principal, conflict_id: str
+) -> tuple[ConflictRecord, ConflictContext | None, Artifact]:
+    """Load a conflict the caller may act on. Someone else's conflict looks like a missing one."""
+    require_permission(principal, "edit")
+    row = db.execute(
+        select(ConflictRecord, ConflictContext, Artifact)
+        .join(Artifact, Artifact.artifact_id == ConflictRecord.artifact_id)
+        .outerjoin(ConflictContext, ConflictContext.conflict_id == ConflictRecord.conflict_id)
+        .where(
+            ConflictRecord.org_id == principal.org_id,
+            Artifact.org_id == principal.org_id,
+            ConflictRecord.conflict_id == conflict_id,
+        )
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if row is None or not conflict_visible_to(principal, row[1]):
+        raise _conflict_not_found_problem(principal, conflict_id)
+    return row[0], row[1], row[2]
+
+
+def _already_resolved_problem(principal: Principal, conflict: ConflictRecord) -> ProblemError:
+    return ProblemError(
+        409,
+        "CONFLICT_ALREADY_RESOLVED",
+        "Conflict already resolved",
+        f"Conflict '{conflict.conflict_id}' is already in status '{conflict.status}'.",
+        "Refresh conflict list and start a fresh comparison if further edits are needed.",
+        trace_id=principal.trace_id,
+        diagnostics={
+            "conflictId": conflict.conflict_id,
+            "status": conflict.status,
+            "resolutionArtifactId": conflict.resolution_artifact_id,
+        },
+    )
+
+
+def _claim_conflict(db: Session, conflict: ConflictRecord, new_status: str) -> bool:
+    """Close an open conflict exactly once, even when several requests race for it."""
+    if not _updated_one(
+        db,
+        update(ConflictRecord)
+        .where(ConflictRecord.conflict_id == conflict.conflict_id, ConflictRecord.status == "open")
+        .values(status=new_status),
+    ):
+        db.rollback()
+        db.refresh(conflict)
+        return False
+    conflict.status = new_status
+    return True
+
+
+def refresh_conflict(
+    db: Session,
+    principal: Principal,
+    conflict: ConflictRecord,
+    artifact: Artifact,
+) -> dict[str, Any]:
+    """Compare the preserved local edit with the latest server state. Local and base stay untouched."""
+    if conflict.status != "open":
+        raise _already_resolved_problem(principal, conflict)
+    rev_row = db.execute(
+        select(Revision).where(
+            Revision.artifact_id == artifact.artifact_id, Revision.rev == artifact.current_rev
+        )
+    ).scalar_one()
+    if not _updated_one(
+        db,
+        update(ConflictRecord)
+        .where(ConflictRecord.conflict_id == conflict.conflict_id, ConflictRecord.status == "open")
+        .values(server_rev=artifact.current_rev, server_snapshot=rev_row.snapshot),
+    ):
+        db.rollback()
+        db.refresh(conflict)
+        raise _already_resolved_problem(principal, conflict)
+    db.refresh(conflict)
+    # The UPDATE above serializes parallel refreshes. Re-read the context: comparing with a copy loaded
+    # earlier could skip its UPDATE and leave an older snapshot under a newer version label.
+    context = db.get(ConflictContext, conflict.conflict_id, populate_existing=True)
+    if context is not None and context.author_id != principal.user_id:
+        db.rollback()  # another administrator adopted this rc3 record a moment ago
+        raise _conflict_not_found_problem(principal, conflict.conflict_id)
+    if context is None:
+        # Record from rc3 or earlier (author unknown): the administrator who starts the comparison
+        # adopts it, and the audit entry says so.
+        context = ConflictContext(
+            conflict_id=conflict.conflict_id,
+            org_id=principal.org_id,
+            project_id=artifact.project_id,
+            author_id=principal.user_id,
+            base_snapshot_version=None,
+            server_snapshot_version=snapshot_version_of(artifact),
+        )
+        db.add(context)
+        meta = {"conflictId": conflict.conflict_id, "adopted": True}
+    else:
+        context.server_snapshot_version = snapshot_version_of(artifact)
+        meta = {"conflictId": conflict.conflict_id}
+    log_audit(
+        db,
+        principal,
+        action="conflict.refresh",
+        target_type="artifact",
+        target_id=artifact.artifact_id,
+        prev_rev=artifact.current_rev,
+        new_rev=artifact.current_rev,
+        meta=meta,
+    )
+    db.flush()
+    return serialize_conflict(conflict, context, artifact)
 
 
 def _compute_and_validate_snapshot_metrics(
@@ -387,8 +656,17 @@ def _compute_and_validate_snapshot_metrics(
     if isinstance(raw_features, list) and len(raw_features) > 0:
         from app.cad.rebuild_engine import Feature, rebuild_part
 
-        feats = [Feature.from_dict(f) for f in raw_features]
-        rep = rebuild_part(feats)
+        try:
+            rep = rebuild_part([Feature.from_dict(f) for f in raw_features])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ProblemError(
+                422,
+                "INVALID_SNAPSHOT",
+                "Invalid snapshot payload",
+                f"Feature list cannot be read: {type(exc).__name__}: {exc}",
+                "Submit a valid part or assembly snapshot.",
+                trace_id=trace_id,
+            ) from exc
         if not rep.ok or rep.body is None or not rep.body.metrics_computed:
             raise ProblemError(
                 422,
@@ -414,6 +692,8 @@ def resolve_conflict(
     db: Session,
     principal: Principal,
     conflict: ConflictRecord,
+    context: ConflictContext | None,
+    src: Artifact,
     action: str,
     merged_snapshot: dict[str, Any] | None = None,
     note: str = "",
@@ -434,27 +714,17 @@ def resolve_conflict(
         )
 
     if conflict.status != "open":
-        raise ProblemError(
-            409,
-            "CONFLICT_ALREADY_RESOLVED",
-            "Conflict already resolved",
-            f"Conflict '{conflict.conflict_id}' is already in status '{conflict.status}'.",
-            "Refresh conflict list and start a fresh comparison if further edits are needed.",
-            trace_id=principal.trace_id,
-        )
-
-    src = db.execute(
-        select(Artifact).where(Artifact.org_id == principal.org_id, Artifact.artifact_id == conflict.artifact_id)
-    ).scalar_one_or_none()
-    if src is None:
-        raise ProblemError(404, "ARTIFACT_NOT_FOUND", "Artifact not found", "Source artifact missing.", "Check ID.")
+        raise _already_resolved_problem(principal, conflict)
 
     if action == "save_copy":
         # R2-03: Compute & validate geometry metrics and hash BEFORE closing conflict or committing
         copy_metrics, copy_hash, copy_blocked = _compute_and_validate_snapshot_metrics(
             conflict.local_snapshot, trace_id=principal.trace_id
         )
-        new_id = f"{src.artifact_id}_copy_{uuid.uuid4().hex[:6]}"
+        if not _claim_conflict(db, conflict, "resolved_copy"):
+            raise _already_resolved_problem(principal, conflict)
+        # Keep the generated ID within the 64-character key even for copies of copies
+        new_id = f"{src.artifact_id[:50]}_copy_{uuid.uuid4().hex[:8]}"
         copy_art = Artifact(
             artifact_id=new_id,
             org_id=principal.org_id,
@@ -483,7 +753,6 @@ def resolve_conflict(
                 release_blocked=copy_blocked,
             )
         )
-        conflict.status = "resolved_copy"
         conflict.resolution_artifact_id = new_id
         conflict.resolution_note = note or "Saved local draft as a separate copy."
         log_audit(
@@ -515,20 +784,27 @@ def resolve_conflict(
                 "Submit the resolved mergedSnapshot JSON.",
                 trace_id=principal.trace_id,
             )
-        cur_snap_ver = int(getattr(src, "snapshot_version", 1) or 1)
-        # R2-02: Verify server revision AND precondition headers match conflict snapshot before merging
-        if src.current_rev != conflict.server_rev:
+        cur_snap_ver = snapshot_version_of(src)
+        # The merge is only valid for the exact server state (revision AND snapshot version) that was compared
+        if not _comparison_is_current(conflict, context, src):
             raise ProblemError(
                 412,
                 "CONFLICT_STALE",
-                "Server revision changed since conflict was recorded",
+                "Server state changed since it was compared",
                 (
-                    f"Conflict '{conflict.conflict_id}' was opened against server rev {conflict.server_rev}, "
-                    f"but current server revision is {src.current_rev}."
+                    f"Conflict '{conflict.conflict_id}' was compared with server rev {conflict.server_rev}"
+                    f"/snap={context.server_snapshot_version if context else 'unknown'}, "
+                    f"but the server is now at rev {src.current_rev}/snap={cur_snap_ver}."
                 ),
                 "Refresh and perform a fresh comparison against the latest server revision before merging.",
                 trace_id=principal.trace_id,
-                diagnostics={"conflictServerRev": conflict.server_rev, "currentRev": src.current_rev, "currentSnapshotVersion": cur_snap_ver},
+                diagnostics={
+                    "conflictId": conflict.conflict_id,
+                    "conflictServerRev": conflict.server_rev,
+                    "conflictServerSnapshotVersion": context.server_snapshot_version if context else None,
+                    "currentRev": src.current_rev,
+                    "currentSnapshotVersion": cur_snap_ver,
+                },
             )
         if if_match_rev is not None and if_match_rev != src.current_rev:
             raise ProblemError(
@@ -555,6 +831,9 @@ def resolve_conflict(
         merge_metrics, merge_hash, merge_blocked = _compute_and_validate_snapshot_metrics(
             merged_snapshot, trace_id=principal.trace_id
         )
+        if not _claim_conflict(db, conflict, "resolved_merge"):
+            raise _already_resolved_problem(principal, conflict)
+        # A concurrent writer makes this raise ConcurrentWriteError; the rollback reopens the conflict
         rev_res = commit_revision_transaction(
             db,
             principal,
@@ -565,7 +844,6 @@ def resolve_conflict(
             geometry_hash=merge_hash,
             idempotency_key=f"merge-{conflict.conflict_id}",
         )
-        conflict.status = "resolved_merge"
         conflict.resolution_artifact_id = src.artifact_id
         conflict.resolution_note = note or "Explicit manual merge committed."
         log_audit(
@@ -613,14 +891,12 @@ def commit_revision_transaction(
     """Single authoritative transaction creating a new revision (sync API & async worker).
 
     Caller is responsible for auth/permission check, expected_rev check, and db.commit().
+    Raises ConcurrentWriteError (nothing written, caller rolls back) if another writer got there first.
     """
     prev_rev = art.current_rev
-    new_rev = prev_rev + 1
     final_metrics = dict(metrics) if metrics is not None else {}
-
-    art.current_rev = new_rev
+    new_rev, _new_ver = claim_snapshot_write(db, art, new_revision=True)
     art.status = "draft"
-    art.snapshot_version = int(getattr(art, "snapshot_version", 1) or 1) + 1
 
     # New revision ALWAYS invalidates prior contour confirmation (SLD-S03 / X32 / VER-01)
     if art.confirmed_contour_hash and geometry_hash != art.confirmed_contour_hash:

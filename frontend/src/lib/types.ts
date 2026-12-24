@@ -1,3 +1,5 @@
+import type { Snapshot } from './conflictMerge';
+
 export interface TopoRef {
   featureId: string;
   localKey: string;
@@ -254,7 +256,7 @@ export interface OutboxEntry {
   operationKind?: 'rebuild_part' | 'create_revision' | 'generic';
   method: string;
   path: string;
-  body: unknown;
+  body: { features?: unknown[]; sketches?: Record<string, SketchDoc> };
   idempotencyKey: string;
   fingerprint?: string;
   createdAtUtc?: string;
@@ -262,6 +264,29 @@ export interface OutboxEntry {
   nextRetryAt: number;
   status: 'pending' | 'sending' | 'paused_auth' | 'stopped_403' | 'needs_resolution' | 'failed';
   lastError?: string;
+  /** Server record holding both versions of this edit */
+  conflictId?: string;
+}
+
+export interface ConflictItem {
+  conflictId: string;
+  artifactId: string;
+  artifactTitle: string;
+  projectId: string;
+  /** null for conflicts recorded by rc3 and earlier */
+  authorId: string | null;
+  baseRev: number;
+  baseSnapshotVersion: number | null;
+  serverRev: number;
+  serverSnapshotVersion: number | null;
+  currentRev: number;
+  currentSnapshotVersion: number;
+  /** The document changed after this comparison; merging needs a new one */
+  comparisonStale: boolean;
+  status: 'open' | 'resolved_copy' | 'resolved_merge';
+  baseSnapshot: Snapshot;
+  localSnapshot: Snapshot;
+  serverSnapshot: Snapshot;
 }
 
 export interface ProblemJson {

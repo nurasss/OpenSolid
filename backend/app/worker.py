@@ -26,9 +26,11 @@ from app.core.security import Principal, is_local_mode
 from app.db.models import Artifact, Job, Membership, Operation, Revision, User
 from app.db.session import SessionLocal
 from app.services.revision_service import (
+    ConcurrentWriteError,
     commit_revision_transaction,
     compute_geometry_hash,
     create_conflict,
+    snapshot_version_of,
 )
 
 logger = logging.getLogger("opensolid.worker")
@@ -331,29 +333,51 @@ def process_one_job(
                     Artifact.artifact_id == str(artifact_id),
                 )
             ).scalar_one()
-            expected_rev = payload.get("expectedRev")
-            if expected_rev is not None and int(expected_rev) != art.current_rev:
-                curr_rev_row = db.execute(
-                    select(Revision).where(
-                        Revision.artifact_id == art.artifact_id,
-                        Revision.rev == art.current_rev,
+            expected_rev = int(payload["expectedRev"]) if payload.get("expectedRev") is not None else art.current_rev
+            expected_ver = payload.get("expectedSnapshotVersion")
+            stale = expected_rev != art.current_rev or (
+                expected_ver is not None and int(expected_ver) != snapshot_version_of(art)
+            )
+            if not stale:
+                try:
+                    result = commit_revision_transaction(
+                        db,
+                        principal,
+                        art,
+                        snapshot,
+                        metrics=metrics,
+                        release_blocked=release_blocked,
+                        geometry_hash=ghash,
+                        idempotency_key=payload.get("idempotencyKey"),
                     )
-                ).scalar_one_or_none()
-                base_rev_row = db.execute(
-                    select(Revision).where(
-                        Revision.artifact_id == art.artifact_id,
-                        Revision.rev == int(expected_rev),
-                    )
-                ).scalar_one_or_none()
+                except ConcurrentWriteError:
+                    db.rollback()
+                    db.refresh(art)
+                    stale = True
+            if stale:
+                rows = {
+                    r.rev: r
+                    for r in db.execute(
+                        select(Revision).where(
+                            Revision.artifact_id == art.artifact_id,
+                            Revision.rev.in_([art.current_rev, expected_rev]),
+                        )
+                    ).scalars()
+                }
                 cfl = create_conflict(
                     db,
                     job.org_id,
-                    art.artifact_id,
-                    base_rev=int(expected_rev),
-                    server_rev=art.current_rev,
-                    base_snapshot=base_rev_row.snapshot if base_rev_row else {},
+                    art,
+                    author_id=principal.user_id,
+                    base_rev=expected_rev,
+                    base_snapshot_version=int(expected_ver) if expected_ver is not None else None,
+                    base_snapshot=(
+                        rows[expected_rev].snapshot
+                        if expected_rev in rows and expected_rev != art.current_rev
+                        else {}
+                    ),
                     local_snapshot=snapshot,
-                    server_snapshot=curr_rev_row.snapshot if curr_rev_row else {},
+                    server_snapshot=rows[art.current_rev].snapshot if art.current_rev in rows else {},
                 )
                 _fail_operation(
                     db,
@@ -365,16 +389,6 @@ def process_one_job(
                 )
                 return True
 
-            result = commit_revision_transaction(
-                db,
-                principal,
-                art,
-                snapshot,
-                metrics=metrics,
-                release_blocked=release_blocked,
-                geometry_hash=ghash,
-                idempotency_key=payload.get("idempotencyKey"),
-            )
             job.status = "completed"
             job.worker_id = None
             job.lease_until = None

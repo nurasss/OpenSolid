@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -43,7 +43,7 @@ interface InspectorPanelProps {
   transfers: TransferItem[];
   auditLogs: AuditItem[];
   revisions: { rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[];
-  conflicts: { conflictId: string; artifactId: string; baseRev: number; serverRev: number; status: string }[];
+  conflictPanel: ReactNode;
   onUpdateFeatureHeight: (featureId: string, heightMm: number) => void;
   onPreviewFeatureHeight: (featureId: string, heightMm: number) => void;
   onAddFeature: (feat: FeatureItem) => void;
@@ -58,12 +58,6 @@ interface InspectorPanelProps {
   onTriggerRoute: (routeId: 'X26' | 'X27' | 'X32' | 'X33' | 'X34') => void;
   onAcceptTransfer: (transferId: string) => void;
   onTransitionStatus: (targetStatus: string, reason?: string) => void;
-  onResolveConflict: (
-    conflictId: string,
-    action: 'save_copy' | 'manual_merge' | 'lww',
-    mergedSnapshot?: unknown,
-    expectedRev?: number,
-  ) => void;
   onExportAudit: () => void;
   onRefreshAudit: () => void;
 }
@@ -83,7 +77,6 @@ export function InspectorPanel(props: InspectorPanelProps) {
     transfers,
     auditLogs,
     revisions,
-    conflicts,
   } = props;
 
   const [heightInput, setHeightInput] = useState('12');
@@ -537,40 +530,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 </div>
               ))}
             </div>
-            <div className="os-section">
-              <div className="os-section-title">{dict.conflictTitle}</div>
-              <p style={{ margin: '0 0 6px', fontSize: 10, color: 'var(--ink-muted)' }}>{dict.lwwForbiddenNote}</p>
-              {conflicts.length === 0 ? (
-                <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>No open conflicts</span>
-              ) : (
-                conflicts.map((c) => (
-                  <div key={c.conflictId} style={{ padding: '4px 0', borderTop: '1px solid var(--border)' }}>
-                    <div className="os-mono" style={{ fontSize: 11 }}>{c.conflictId} ({c.status})</div>
-                    <div className="os-mono" style={{ fontSize: 10, color: 'var(--ink-muted)' }}>
-                      base rev {c.baseRev} vs server rev {c.serverRev}
-                    </div>
-                    {c.status === 'open' && (
-                      <div className="os-row" style={{ marginTop: 4, flexWrap: 'wrap', gap: 4 }}>
-                        <button className="btn btn-sm" onClick={() => props.onResolveConflict(c.conflictId, 'save_copy')}>
-                          Save Copy
-                        </button>
-                        {props.artifact && (
-                          <button
-                            className="btn btn-primary btn-sm"
-                            onClick={() => props.onResolveConflict(c.conflictId, 'manual_merge', props.artifact?.snapshot, c.serverRev)}
-                          >
-                            Manual Merge (rev {c.serverRev})
-                          </button>
-                        )}
-                        <button className="btn btn-danger btn-sm" onClick={() => props.onResolveConflict(c.conflictId, 'lww')}>
-                          Test LWW Guard
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
+            {props.conflictPanel}
           </>
         )}
 

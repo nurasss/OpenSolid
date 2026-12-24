@@ -320,3 +320,21 @@ class ConflictRecord(Base):
     resolution_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ConflictContext(Base):
+    """Who made the rejected edit, where, and which server snapshot it was compared with.
+
+    Conflicts recorded by v1.2.0-rc3 and earlier have no row here (author unknown).
+    """
+
+    __tablename__ = "conflict_contexts"
+
+    conflict_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("conflicts.conflict_id", ondelete="CASCADE"), primary_key=True
+    )
+    org_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    author_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    base_snapshot_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    server_snapshot_version: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -1,5 +1,42 @@
 export type Locale = 'ru' | 'kk' | 'en';
 
+export interface ConflictDict {
+  none: string;
+  author: string;
+  unknownAuthor: string;
+  editedFrom: string;
+  comparedWith: string;
+  stale: string;
+  refresh: string;
+  identical: string;
+  base: string;
+  mine: string;
+  server: string;
+  absent: string;
+  mm: string;
+  dropLocal: string;
+  merge: string;
+  saveCopy: string;
+  undecided: string;
+  copyHint: string;
+  waiting: string;
+  preserved: string;
+  compare: string;
+  resend: string;
+  discard: string;
+  discardConfirm: string;
+  indicator: string;
+  kept: string;
+  keptNext: string;
+  notStored: string;
+  notStoredNext: string;
+  closed: string;
+  merged: string;
+  copied: string;
+  /** Names of model fields; a missing one is shown as is */
+  fields: Record<string, string>;
+}
+
 export interface Dict {
   appSubtitle: string;
   modeSolid: string;
@@ -67,6 +104,7 @@ export interface Dict {
   impactTitle: string;
   conflictTitle: string;
   lwwForbiddenNote: string;
+  conflict: ConflictDict;
   kkGlyphSample: string;
   syncStatusOnline: string;
   syncStatusOffline: string;
@@ -146,6 +184,51 @@ export const RU: Dict = {
   impactTitle: 'Проверка влияния новой ревизии (REV-03)',
   conflictTitle: 'Конфликт версий (SYNC-13)',
   lwwForbiddenNote: 'Перезапись последней записью (LWW) для модели, состава и контура запрещена.',
+  conflict: {
+    none: 'Открытых конфликтов нет',
+    author: 'Автор правки',
+    unknownAuthor: 'не записан',
+    editedFrom: 'Правка сделана от',
+    comparedWith: 'сравнение с',
+    stale: 'На сервере появилась новая версия. Нужно новое сравнение, ваша правка сохранена.',
+    refresh: 'Сравнить заново',
+    identical: 'Версии совпадают. Подтвердите, чтобы закрыть конфликт.',
+    base: 'Было',
+    mine: 'Моя правка',
+    server: 'На сервере',
+    absent: 'нет',
+    mm: 'мм',
+    dropLocal: 'Я не переношу ни одной своей правки и оставляю версию сервера',
+    merge: 'Сохранить выбранное',
+    saveCopy: 'Сохранить мою версию копией',
+    undecided: 'Осталось выбрать',
+    copyHint: 'Копия создаёт отдельную деталь с моей версией и не меняет текущую.',
+    waiting: 'Правка ожидает отправки',
+    preserved: 'Правка сохранена и не применена',
+    compare: 'Сравнить с сервером',
+    resend: 'Отправить снова',
+    discard: 'Удалить правку',
+    discardConfirm: 'Удалить без возможности вернуть',
+    indicator: 'Конфликты',
+    kept: 'Ваша правка сохранена в очереди. Данные на сервере не изменены.',
+    keptNext: 'Сравните версии во вкладке ревизий и выберите, что сохранить.',
+    notStored: 'Правка не записана в хранилище браузера и пропадёт при закрытии окна.',
+    notStoredNext: 'Освободите место в хранилище и не закрывайте окно.',
+    closed: 'Конфликт уже закрыт в другом окне',
+    merged: 'Слияние сохранено',
+    copied: 'Копия сохранена',
+    fields: {
+      distance: 'высота',
+      radius: 'радиус',
+      profile: 'профиль',
+      kind: 'тип операции',
+      parentIds: 'зависимости',
+      sketchId: 'эскиз',
+      suppressed: 'подавлена',
+      order: 'порядок операций',
+      throughAll: 'насквозь',
+    },
+  },
   kkGlyphSample: 'RU / ҚАЗ (Ә Ғ Қ Ң Ө Ұ Ү Һ І)',
   syncStatusOnline: 'В сети',
   syncStatusOffline: 'Вне сети',
@@ -225,6 +308,51 @@ export const KK: Dict = {
   impactTitle: 'Жаңа нұсқаның әсерін тексеру (REV-03)',
   conflictTitle: 'Нұсқалар қақтығысы (SYNC-13)',
   lwwForbiddenNote: 'Соңғы жазбамен қайта жазуға (LWW) тыйым салынған.',
+  conflict: {
+    none: 'Ашық қақтығыс жоқ',
+    author: 'Түзету авторы',
+    unknownAuthor: 'жазылмаған',
+    editedFrom: 'Түзету негізі',
+    comparedWith: 'салыстырылған нұсқа',
+    stale: 'Серверде жаңа нұсқа пайда болды. Қайта салыстыру қажет, түзетуіңіз сақталған.',
+    refresh: 'Қайта салыстыру',
+    identical: 'Нұсқалар бірдей. Қақтығысты жабу үшін растаңыз.',
+    base: 'Бұрын',
+    mine: 'Менің түзетуім',
+    server: 'Серверде',
+    absent: 'жоқ',
+    mm: 'мм',
+    dropLocal: 'Өз түзетулерімнің ешқайсысын көшірмеймін, сервер нұсқасын қалдырамын',
+    merge: 'Таңдалғанды сақтау',
+    saveCopy: 'Менің нұсқамды көшірме етіп сақтау',
+    undecided: 'Таңдау қажет',
+    copyHint: 'Көшірме менің нұсқаммен бөлек бөлшек жасайды және ағымдағысын өзгертпейді.',
+    waiting: 'Түзету жіберуді күтуде',
+    preserved: 'Түзету сақталған, бірақ қолданылмаған',
+    compare: 'Сервермен салыстыру',
+    resend: 'Қайта жіберу',
+    discard: 'Түзетуді жою',
+    discardConfirm: 'Біржола жою',
+    indicator: 'Қақтығыстар',
+    kept: 'Түзетуіңіз кезекте сақталды. Сервердегі деректер өзгерген жоқ.',
+    keptNext: 'Нұсқалар қойындысында салыстырып, не сақталатынын таңдаңыз.',
+    notStored: 'Түзету браузер қоймасына жазылмады, терезе жабылса жоғалады.',
+    notStoredNext: 'Қоймада орын босатыңыз және терезені жаппаңыз.',
+    closed: 'Қақтығыс басқа терезеде жабылған',
+    merged: 'Біріктіру сақталды',
+    copied: 'Көшірме сақталды',
+    fields: {
+      distance: 'биіктігі',
+      radius: 'радиусы',
+      profile: 'профилі',
+      kind: 'операция түрі',
+      parentIds: 'тәуелділіктері',
+      sketchId: 'эскизі',
+      suppressed: 'өшірілген',
+      order: 'операциялар реті',
+      throughAll: 'толық өтетін',
+    },
+  },
   kkGlyphSample: 'Ә Ғ Қ Ң Ө Ұ Ү Һ І — қазақша әліпби толық қолданылады',
   syncStatusOnline: 'Желіде',
   syncStatusOffline: 'Желісіз',
@@ -304,6 +432,51 @@ export const EN: Dict = {
   impactTitle: 'Revision Impact Review (REV-03)',
   conflictTitle: 'Version Conflict (SYNC-13)',
   lwwForbiddenNote: 'Last-write-wins (LWW) auto-resolution is forbidden for model, BOM, and contour.',
+  conflict: {
+    none: 'No open conflicts',
+    author: 'Edited by',
+    unknownAuthor: 'not recorded',
+    editedFrom: 'Edit made from',
+    comparedWith: 'compared with',
+    stale: 'The server has a newer version. A new comparison is needed; your edit is kept.',
+    refresh: 'Compare again',
+    identical: 'The versions are identical. Confirm to close the conflict.',
+    base: 'Was',
+    mine: 'My edit',
+    server: 'On the server',
+    absent: 'none',
+    mm: 'mm',
+    dropLocal: 'I am not carrying over any of my edits and keep the server version',
+    merge: 'Save selection',
+    saveCopy: 'Save my version as a copy',
+    undecided: 'Left to choose',
+    copyHint: 'A copy creates a separate part with my version and leaves the current one unchanged.',
+    waiting: 'Edit is waiting to be sent',
+    preserved: 'Edit is kept but not applied',
+    compare: 'Compare with server',
+    resend: 'Send again',
+    discard: 'Delete edit',
+    discardConfirm: 'Delete permanently',
+    indicator: 'Conflicts',
+    kept: 'Your edit is kept in the queue. Server data is unchanged.',
+    keptNext: 'Compare the versions in the revisions tab and choose what to save.',
+    notStored: 'The edit was not written to browser storage and will be lost when the window closes.',
+    notStoredNext: 'Free up storage space and keep this window open.',
+    closed: 'The conflict was already closed in another window',
+    merged: 'Merge saved',
+    copied: 'Copy saved',
+    fields: {
+      distance: 'height',
+      radius: 'radius',
+      profile: 'profile',
+      kind: 'operation type',
+      parentIds: 'dependencies',
+      sketchId: 'sketch',
+      suppressed: 'suppressed',
+      order: 'operation order',
+      throughAll: 'through all',
+    },
+  },
   kkGlyphSample: 'RU / KK (Ә Ғ Қ Ң Ө Ұ Ү Һ І) / EN',
   syncStatusOnline: 'Online',
   syncStatusOffline: 'Offline',
