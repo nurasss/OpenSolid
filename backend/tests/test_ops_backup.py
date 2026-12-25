@@ -32,6 +32,7 @@ _spec = importlib.util.spec_from_file_location("backup_tool", ROOT / "ops" / "ba
 assert _spec and _spec.loader
 backup_tool = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(backup_tool)
+schema_check = sys.modules["schema_check"]
 PG_ADMIN = os.environ.get("OPS_TEST_PG_URL", "")
 needs_pg = pytest.mark.skipif(
     not PG_ADMIN or not shutil.which("pg_dump"), reason="needs OPS_TEST_PG_URL and postgresql-client"
@@ -251,7 +252,7 @@ def new_db() -> Iterator[Callable[[], str]]:
     yield create
     with admin.connect() as conn:
         for name in names:
-            conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         conn.execute(text(f'DROP ROLE "{role}"'))
     admin.dispose()
 

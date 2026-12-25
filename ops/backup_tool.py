@@ -29,30 +29,12 @@ from typing import IO, Any
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ops"))
+from schema_check import PgSchema, Schema, additions, read_sqlite, schema_problem  # noqa: E402
+
 SQLITE_NAME, PG_NAME, MANIFEST = "opensolid.db", "opensolid.pgdump", "MANIFEST.sha256"
 REQUIRED = ("projects", "artifacts", "revisions")
-# What each migration adds: (table, column or index). Keep in step with backend/alembic/versions.
-SCHEMA_STEPS: tuple[tuple[str, frozenset[tuple[str, str]]], ...] = (
-    ("0001_initial_schema", frozenset()),
-    ("0002_v1_1_contour_data", frozenset({("artifacts", "confirmed_contour_data")})),
-    (
-        "0003_v1_2_schema_upgrade",
-        frozenset({
-            ("artifacts", "snapshot_version"),
-            ("jobs", "max_attempts"),
-            ("jobs", "worker_id"),
-            ("jobs", "lease_until"),
-        }),
-    ),
-    (
-        "0004_conflict_context",
-        frozenset({
-            ("conflict_contexts", "conflict_id"),
-            ("conflict_contexts", "ix_conflict_contexts_org_id"),
-            ("conflict_contexts", "ix_conflict_contexts_author_id"),
-        }),
-    ),
-)
+AUDIT_COLUMNS = ("org_id", "action", "outcome", "meta")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CHUNK = 1 << 20
 
@@ -65,7 +47,7 @@ class Damaged(Exception):
 
 
 class WrongSchema(Damaged):
-    """The copy is faithful, but the database itself is between two schema versions (exit 1)."""
+    """The copy is faithful, but the structure of the database itself does not match its version (exit 1)."""
 
 
 class NotDone(Exception):
@@ -359,43 +341,13 @@ def _check_counts(counts: dict[str, int]) -> str:
     return ", ".join(f"{t}={counts[t]}" for t in REQUIRED)
 
 
-def _schema_problem(conn: sqlite3.Connection) -> str | None:
-    """Old upgrades of SQLite were not atomic: an interrupted one left the new columns under the old version."""
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if leftover := sorted(t for t in tables if t.startswith("_alembic_tmp_")):
-        return f"unfinished table copy {', '.join(leftover)}"
-    every = frozenset().union(*(added for _step, added in SCHEMA_STEPS))
-    present = {
-        (table, name)
-        for table in {t for t, _name in every}
-        for pragma in ("table_info", "index_list")
-        for _seq, name, *_rest in conn.execute(f"PRAGMA {pragma}({table})")
-    } & every
-    # The application creates missing tables (never columns) at start, so a complete new table is fine in any version
-    startup = dict(SCHEMA_STEPS)["0004_conflict_context"]
-    expected = {
-        step: frozenset().union(*(added for _step, added in SCHEMA_STEPS[: i + 1]))
-        for i, (step, _added) in enumerate(SCHEMA_STEPS)
-    }
-
-    versions = [r[0] for r in conn.execute("SELECT version_num FROM alembic_version")] if "alembic_version" in tables else []
-    if not versions:  # created by the application without Alembic: any released schema, but not a mix
-        if any(present in (columns, columns | startup) for columns in expected.values()):
-            return None
-        return "the database has no version and its columns match no release"
-    if len(versions) > 1 or versions[0] not in expected:
-        return f"version {', '.join(map(str, versions))} is unknown to this release"
-    version = versions[0]
-    if present in (expected[version], expected[version] | startup):
-        return None
-    parts = [
-        f"{title} {', '.join(sorted(f'{t}.{n}' for t, n in items))}"
-        for title, items in (
-            ("already has", present - expected[version]), ("lacks", expected[version] - present)
-        )
-        if items
-    ]
-    return f"version is {version}, but the database {' and '.join(parts)}"
+def _check_schema(schema: Schema, versions: list[str], behaviour: list[str]) -> None:
+    """Called last, so that the operator already knows whether the saved data itself is readable."""
+    if problem := schema_problem(schema, versions):
+        raise WrongSchema(f"Interrupted migration or wrong schema version: {problem}. See docs/OPERATIONS.md, interrupted migration")
+    if other := [*additions(schema), *behaviour]:
+        more = f" (+{len(other) - 10} more)" if len(other) > 10 else ""
+        note(f"objects that no OpenSolid migration creates, their effect is not checked: {', '.join(other[:10])}{more}")
 
 
 def _check_sqlite(path: Path, files: Files) -> None:
@@ -406,21 +358,24 @@ def _check_sqlite(path: Path, files: Files) -> None:
                 raise Damaged(f"SQLite integrity_check failed: {'; '.join(map(str, result[:5]))}")
             broken = conn.execute("PRAGMA foreign_key_check").fetchall()
             _damaged("SQLite foreign_key_check failed", {f"{r[0]} -> {r[2]}" for r in broken})
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            schema = read_sqlite(conn)
+            versions = []
+            if "alembic_version" in schema:
+                versions = [str(r[0]) for r in conn.execute("SELECT version_num FROM alembic_version")]
+            triggers = [f"TRIGGER {r[0]}" for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")]
             counts = {
                 t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
                 for t in (*REQUIRED, "audit_logs")
-                if t in tables
+                if t in schema
             }
             summary = _check_counts(counts)
-            links = _check_links(conn.execute("SELECT org_id, action, outcome, meta FROM audit_logs"), files)
-            schema = _schema_problem(conn)
+            if not schema["audit_logs"].keys() >= set(AUDIT_COLUMNS):
+                _check_schema(schema, versions, triggers)  # explains more than the failed query below
+            links = _check_links(conn.execute(f"SELECT {', '.join(AUDIT_COLUMNS)} FROM audit_logs"), files)
     except sqlite3.DatabaseError as exc:
         raise Damaged(f"SQLite database is damaged: {exc}") from exc
     print(f"SQLite content OK: integrity=ok, {summary}, {links}")
-    if schema:
-        # Last, so that the line above still tells the operator that the saved data itself is readable
-        raise WrongSchema(f"Interrupted migration or wrong schema version: {schema}. See docs/OPERATIONS.md, interrupted migration")
+    _check_schema(schema, versions, triggers)
 
 
 def _need(tool: str) -> None:
@@ -435,8 +390,10 @@ def _copy_field(raw: bytes) -> str | None:
     return re.sub(rb"\\(.)", lambda m: names.get(m[1], m[1]), raw, flags=re.S).decode("utf-8", "replace")
 
 
-def _scan_pgdump(lines: Iterable[bytes], counts: dict[str, int]) -> Iterator[AuditRow]:
-    """Read the SQL script produced by pg_restore: count rows of every table, yield audit_logs."""
+def _scan_pgdump(
+    lines: Iterable[bytes], counts: dict[str, int], schema: PgSchema, versions: list[str]
+) -> Iterator[AuditRow]:
+    """Read the SQL script produced by pg_restore: structure, version, rows of every table; yield audit_logs."""
     table, columns, utf8 = None, [], False
     for line in lines:
         utf8 = utf8 or line == b"SET client_encoding = 'UTF8';\n"
@@ -447,27 +404,34 @@ def _scan_pgdump(lines: Iterable[bytes], counts: dict[str, int]) -> Iterator[Aud
                 table = m[1].decode()
                 columns = [c.strip().strip(b'"') for c in m[2].split(b",")]
                 counts[table] = 0
+            else:
+                schema.feed(line)
         elif line == b"\\.\n":
             table = None
         else:
             counts[table] += 1
             if table == "public.audit_logs":
                 row = dict(zip(columns, line.rstrip(b"\n").split(b"\t"), strict=True))
-                org, action, outcome, meta = (_copy_field(row[c]) for c in (b"org_id", b"action", b"outcome", b"meta"))
+                # A missing column is reported by the schema check
+                org, action, outcome, meta = (_copy_field(row.get(c.encode(), rb"\N")) for c in AUDIT_COLUMNS)
                 yield org or "", action or "", outcome or "", meta
+            elif table == "public.alembic_version":
+                versions.append(_copy_field(line.rstrip(b"\n")) or "")
 
 
 def _check_pgdump(path: Path, files: Files) -> dict[str, int]:
     """Decompress and read every row (each data block has a checksum). Unlike `pg_restore --list` this sees damage outside the table of contents."""
     _need("pg_restore")
     counts: dict[str, int] = {}
+    reader = PgSchema()
+    versions: list[str] = []
     with tempfile.TemporaryFile() as err:
         # --clean only adds DROP statements to the text, so that they are read too. Nothing is executed
         cmd = ["pg_restore", "--clean", "--if-exists", "-f", "-", str(path)]
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err) as proc:
             assert proc.stdout
             try:
-                rows = list(_scan_pgdump(proc.stdout, counts))
+                rows = list(_scan_pgdump(proc.stdout, counts, reader, versions))
             except (ValueError, KeyError) as exc:
                 proc.kill()
                 raise Damaged(f"PostgreSQL archive has unreadable text or rows: {exc}") from exc
@@ -476,7 +440,11 @@ def _check_pgdump(path: Path, files: Files) -> dict[str, int]:
     if proc.returncode:
         raise Damaged(f"pg_restore cannot read the PostgreSQL archive: {message}")
     summary = _check_counts({t.removeprefix("public."): n for t, n in counts.items()})
+    schema = reader.read()
+    if not schema.get("audit_logs", {}).keys() >= set(AUDIT_COLUMNS):
+        _check_schema(schema, versions, reader.behaviour())  # explains more than the link check below
     print(f"PostgreSQL archive content OK (read in full, not restored): {summary}, {_check_links(rows, files)}")
+    _check_schema(schema, versions, reader.behaviour())
     return counts
 
 
@@ -518,8 +486,11 @@ def _restore_pg(dump: Path, url: str, counts: dict[str, int], files: Files) -> N
         raise NotDone("VERIFY_DATABASE_URL is not empty. Nothing was changed. Create a new empty database for each check")
 
     cmd = ["pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges"]
-    if subprocess.run([*cmd, "-d", target[0], str(dump)], env=target[1], check=False).returncode:
-        raise Damaged("pg_restore could not restore the archive (see its message above)")
+    res = subprocess.run([*cmd, "-d", target[0], str(dump)], env=target[1], stderr=subprocess.PIPE, check=False)
+    if res.returncode:
+        # Only its own lines: DETAIL and CONTEXT of the server quote stored rows
+        lines = [x for x in res.stderr.decode(errors="replace").splitlines() if x.startswith("pg_restore: error:")]
+        raise Damaged(f"pg_restore could not restore the archive: {' '.join(lines)}")
     try:
         with connect() as conn:
             restored = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in counts}
@@ -575,7 +546,7 @@ def verify(args: list[str]) -> int:
             _report_assembly_links(re.sub(r"^postgres(ql)?(\+\w+)?:", "postgresql+psycopg:", verify_url))
         else:
             limits.append(
-                "the PostgreSQL archive was read but NOT restored, constraints, indexes and restorability are unproven."
+                "the PostgreSQL archive was read but NOT restored: restorability and the data behind keys and constraints are unproven."
                 " Set VERIFY_DATABASE_URL to a new empty database for a full check"
             )
     if limits:

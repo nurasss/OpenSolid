@@ -20,11 +20,11 @@ from typing import Any
 import pytest
 from test_diagnose_0003 import _snapshot, v10  # noqa: F401
 from test_migrations import _alembic
-from test_ops_backup import _run, backup_tool
+from test_ops_backup import _run, schema_check
 
 BACKEND = Path(__file__).resolve().parents[1]
 V10_TREE = os.environ.get("OPENSOLID_V10_TREE", "")
-REVISIONS = [step for step, _added in backup_tool.SCHEMA_STEPS]
+REVISIONS = [step for step, _added in schema_check.SCHEMA_STEPS]
 R1, R2, R3, R4 = REVISIONS
 
 # Statements that the old upgrade committed one by one, in this order
@@ -277,7 +277,7 @@ def test_every_released_schema_passes(data: Path, tmp_path: Path, versioned: boo
     """Also without Alembic, and with the table that a newer application adds at start."""
     db = data / "opensolid.db"
     scripts = [p.stem[:4] for p in sorted((BACKEND / "alembic" / "versions").glob("0*.py"))]
-    assert [r[:4] for r in REVISIONS] == scripts, "SCHEMA_STEPS in ops/backup_tool.py must describe every migration"
+    assert [r[:4] for r in REVISIONS] == scripts, "SCHEMA_STEPS in ops/schema_check.py must describe every migration"
     for revision in REVISIONS:
         _alembic(db, "upgrade", revision)
         copy = tmp_path / revision
