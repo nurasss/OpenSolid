@@ -31,6 +31,7 @@ from app.cad.kernel import (
     KernelError,
     check_closed_manifold,
     compute_volume,
+    extent_along,
     face_properties,
 )
 from app.cad.sandbox_parser import run_sandboxed_parser
@@ -235,11 +236,7 @@ def extract_face_loops(body: BodyResult, face_ref: TopoRef) -> dict[str, Any]:
                     inner_loops.append(pts)
         w_exp.Next()
 
-    # Estimate sheet thickness along face normal from body bbox projection
-    nx, ny, nz = normal
-    bb = body.bbox
-    sx, sy, sz = bb.size
-    thickness = abs(nx) * sx + abs(ny) * sy + abs(nz) * sz
+    thickness = extent_along(body, normal)
 
     # Sort inner loops deterministically by centroid
     inner_loops.sort(

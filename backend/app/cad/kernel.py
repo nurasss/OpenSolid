@@ -42,7 +42,7 @@ from OCP.collections import (
 from OCP.collections import List_TopoDS_Shape
 from OCP.GC import GC_MakeCircle
 from OCP.GeomAbs import GeomAbs_Plane
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp, TopExp_Explorer
@@ -174,8 +174,13 @@ class BodyResult:
 
 
 def compute_bbox(shape: TopoDS_Shape) -> BBox:
+    """Bounds of the exact surfaces.
+
+    By default OCCT takes a display mesh into account, if the shape has one, and widens the box by the shape
+    tolerance. Cut depths and thickness are measured from this box, so they would depend on what was shown before.
+    """
     box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box)
+    BRepBndLib.AddOptimal_s(shape, box, False, False)  # useTriangulation, useShapeTolerance
     if box.IsVoid():
         return BBox(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     pmin = box.CornerMin()
@@ -184,6 +189,16 @@ def compute_bbox(shape: TopoDS_Shape) -> BBox:
         float(pmin.X()), float(pmin.Y()), float(pmin.Z()),
         float(pmax.X()), float(pmax.Y()), float(pmax.Z()),
     )
+
+
+def extent_along(body: BodyResult, direction: tuple[float, float, float]) -> float:
+    """Exact size of the body along a direction. The axis-aligned box gives it only for the axes."""
+    size = max(zip((abs(v) for v in direction), body.bbox.size, strict=True))
+    if size[0] > 1.0 - 1e-9:
+        return size[1]
+    turn = gp_Trsf()
+    turn.SetTransformation(gp_Ax3(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(*direction)))
+    return compute_bbox(body.shape.Moved(TopLoc_Location(turn))).size[2]
 
 
 def compute_volume(shape: TopoDS_Shape) -> float:
