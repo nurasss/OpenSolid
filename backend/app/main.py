@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
@@ -158,7 +159,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Trace-Id", "ETag"],
+    expose_headers=["X-Trace-Id", "ETag", "X-Face-Ref", "X-Face-Selection"],
 )
 
 register_exception_handlers(app)
@@ -1102,9 +1103,18 @@ def api_rebind_part(
     rev_row = _get_latest_revision(db, art)
     _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebind")
 
-    feature_id = str(payload["featureId"])
-    new_face_ref = payload["newFaceRef"]
+    feature_id = payload.get("featureId")
+    try:
+        face_ref_from_json(payload.get("newFaceRef"))
+    except InvalidFaceRefError as exc:
+        raise _invalid_face_ref(principal, str(exc)) from exc
+    new_face_ref = {k: v for k, v in payload["newFaceRef"].items() if k != "evidence"}
     feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+    if not isinstance(feature_id, str) or all(f.feature_id != feature_id for f in feats):
+        raise ProblemError(
+            422, "INVALID_SCHEMA", "Feature not found", "featureId does not name a feature of this part.",
+            "Send the featureId of a feature that needs a face.", trace_id=principal.trace_id,
+        )
     cache_key = (art.artifact_id, rev_row.rev)
     cache = _private_cache(cache_key)
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
@@ -1183,6 +1193,36 @@ def _requested_face(
     return top.topo_ref
 
 
+def _invalid_face_ref(principal: Principal, detail: str) -> ProblemError:
+    return ProblemError(
+        422, "INVALID_SCHEMA", "Face reference cannot be read", detail,
+        "Send the topoRef of a face from GET /v1/artifacts/{id}.", trace_id=principal.trace_id,
+    )
+
+
+def _selected_face(principal: Principal, art: Artifact, rev_row: Revision, rep: RebuildReport, ref: Any) -> TopoRef:
+    """The face a person has selected. Evidence sent with it shows if the part has changed on the server meanwhile."""
+    try:
+        name = face_ref_from_json(ref)
+        if "evidence" not in ref or rep.body is None or not rep.ok:
+            return name
+        features = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+        return PartFaces(art.artifact_id, rev_row.rev, features, rep.body).find(name.canonical, ref["evidence"]).topo_ref
+    except InvalidFaceRefError as exc:
+        raise _invalid_face_ref(principal, str(exc)) from exc
+    except MateRefError as exc:
+        if exc.reason == "INVALID":
+            raise _invalid_face_ref(principal, str(exc)) from exc
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "The selected face is not certain in the present geometry",
+            str(exc),
+            "Reload the part, select the face, check its loops and confirm the contour again.",
+            trace_id=principal.trace_id,
+        ) from exc
+
+
 def _face_problem(principal: Principal, exc: KernelError) -> ProblemError:
     title = "Non-planar face rejected" if isinstance(exc, NonPlanarFaceError) else "Face cannot be used"
     return ProblemError(422, "NON_PLANAR_FACE", title, str(exc), "Select a planar face.", trace_id=principal.trace_id)
@@ -1238,9 +1278,8 @@ def api_confirm_contour(
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
 
-    face_ref_dict = payload.get("faceRef")
-    if face_ref_dict:
-        tref = TopoRef.from_dict(face_ref_dict)
+    if (face_ref := payload.get("faceRef")) is not None:
+        tref = _selected_face(principal, art, rev_row, rep, face_ref)
     else:
         top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
         if top is None:
@@ -1302,6 +1341,8 @@ def api_export_part(
         raise ProblemError(422, "NO_BODY", "No body to export", "Rebuild part first.", "Fix geometry.", trace_id=principal.trace_id)
 
     fmt_low = fmt.lower()
+    face_headers: dict[str, str] = {}
+    face_meta: dict[str, str] = {}
     if fmt_low == "step":
         data = export_step_bytes(rep.body.shape)
         media = "application/step"
@@ -1316,7 +1357,10 @@ def api_export_part(
             data, meta = export_face_dxf_bytes(rep.body, tref)
         except (NonPlanarFaceError, KernelError) as exc:
             raise ProblemError(422, "NON_PLANAR_FACE", "DXF export failed", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
-        _ = meta
+        # Without face_ref the server chooses. The answer and the audit log say which face it was and why
+        chosen = "explicit" if face_ref else "confirmed" if _confirmed_face(art, rev_row, rep.body) == tref else "default"
+        face_meta = {"faceRef": meta["faceRef"]["canonical"], "faceSelection": chosen}
+        face_headers = {"X-Face-Ref": quote(face_meta["faceRef"], safe=":"), "X-Face-Selection": chosen}
         media = "application/dxf"
         ext = "dxf"
     else:
@@ -1330,7 +1374,7 @@ def api_export_part(
         target_type="artifact",
         target_id=art.artifact_id,
         new_rev=art.current_rev,
-        meta={"format": fmt_low, "sha256": blob_info["sha256"], "byteLength": blob_info["byteLength"]},
+        meta={"format": fmt_low, "sha256": blob_info["sha256"], "byteLength": blob_info["byteLength"], **face_meta},
     )
     db.commit()
     return Response(
@@ -1339,6 +1383,7 @@ def api_export_part(
         headers={
             "Content-Disposition": f'attachment; filename="{art.artifact_id}_r{art.current_rev}.{ext}"',
             "X-Content-SHA256": blob_info["sha256"],
+            **face_headers,
         },
     )
 
