@@ -1672,7 +1672,11 @@ def api_unpublish(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    res = unpublish_artifact(db, principal, art, str(payload.get("reason", "")))
+    try:
+        res = unpublish_artifact(db, principal, art, str(payload.get("reason", "")))
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise concurrent_write_problem(principal, artifact_id) from exc
     db.commit()
     return res
 

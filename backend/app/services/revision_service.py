@@ -7,7 +7,7 @@ import json
 import uuid
 from typing import Any
 
-from sqlalchemy import CursorResult, Update, select, update
+from sqlalchemy import ColumnElement, CursorResult, Update, select, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import log_audit
@@ -195,7 +195,11 @@ def unpublish_artifact(
     artifact: Artifact,
     reason: str,
 ) -> dict[str, Any]:
-    """Withdraw a published artifact while preserving link & withdrawal reason (REV-01)."""
+    """Withdraw a published artifact while preserving link & withdrawal reason (REV-01).
+
+    Raises ConcurrentWriteError (nothing written, caller rolls back) if the artifact got another revision,
+    content, status or withdrawal reason meanwhile: the decision was not about that state.
+    """
     require_permission(principal, "unpublish")
     if not reason.strip():
         raise ProblemError(
@@ -206,11 +210,16 @@ def unpublish_artifact(
             "Provide a reason and retry.",
             trace_id=principal.trace_id,
         )
-    artifact.unpublished_reason = reason.strip()
-    artifact.is_stale = True
-    artifact.stale_reason = f"Unpublished: {reason.strip()}"
     # NOTE: Prior decision_signature on Revision is intentionally NOT erased!
-    db.flush()
+    _write_flags_for_observed_snapshot(
+        db,
+        artifact,
+        Artifact.status == artifact.status,
+        Artifact.unpublished_reason == artifact.unpublished_reason,  # None compiles to IS NULL
+        unpublished_reason=reason.strip(),
+        is_stale=True,
+        stale_reason=f"Unpublished: {reason.strip()}",
+    )
     log_audit(
         db,
         principal,
@@ -434,8 +443,13 @@ def claim_contour_confirmation(
     )
 
 
-def _write_flags_for_observed_snapshot(db: Session, artifact: Artifact, **values: Any) -> None:
-    """Write artifact fields only while the revision and snapshot version this request observed are current."""
+def _write_flags_for_observed_snapshot(
+    db: Session, artifact: Artifact, *also_unchanged: ColumnElement[bool], **values: Any
+) -> None:
+    """Write artifact fields only while the revision and snapshot version this request observed are current.
+
+    `also_unchanged` adds conditions for a decision that depends on more than the geometry.
+    """
     if not _updated_one(
         db,
         update(Artifact)
@@ -444,6 +458,7 @@ def _write_flags_for_observed_snapshot(db: Session, artifact: Artifact, **values
             Artifact.org_id == artifact.org_id,
             Artifact.current_rev == artifact.current_rev,
             Artifact.snapshot_version == snapshot_version_of(artifact),
+            *also_unchanged,
         )
         .values(**values),
     ):
