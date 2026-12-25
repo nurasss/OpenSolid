@@ -194,13 +194,27 @@ def unpublish_artifact(
     principal: Principal,
     artifact: Artifact,
     reason: str,
+    *,
+    expected_rev: int | None = None,
 ) -> dict[str, Any]:
     """Withdraw a published artifact while preserving link & withdrawal reason (REV-01).
 
+    `expected_rev` is the revision the caller decided on; any other current revision is refused with 412.
     Raises ConcurrentWriteError (nothing written, caller rolls back) if the artifact got another revision,
     content, status or withdrawal reason meanwhile: the decision was not about that state.
     """
     require_permission(principal, "unpublish")
+    # The write below only applies to the revision compared here, so it cannot change in between
+    if expected_rev is not None and expected_rev != artifact.current_rev:
+        raise ProblemError(
+            412,
+            "PRECONDITION_FAILED",
+            "If-Match revision does not match current server revision",
+            f"Expected rev {expected_rev}, but current server revision is {artifact.current_rev}. Nothing was written.",
+            "Reload the latest revision, review it and repeat the withdrawal if it still applies.",
+            trace_id=principal.trace_id,
+            diagnostics={"expectedRev": expected_rev, "currentRev": artifact.current_rev},
+        )
     if not reason.strip():
         raise ProblemError(
             422,

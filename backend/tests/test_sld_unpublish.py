@@ -235,3 +235,106 @@ def test_contour_confirmed_meanwhile_does_not_stop_a_withdrawal(client, monkeypa
     after = _dump()
     assert _flags(after) == (True, "Unpublished: late", "late")
     assert _part(after)[0]["confirmed_contour_hash"] == _part(seen)[0]["confirmed_contour_hash"] is not None
+
+
+# ---------------- Explicit revision: If-Match / expectedRev ----------------
+def _withdraw_if(c: Any, where: str, value: Any, headers: dict[str, str] = PUBLISHER, reason: str = "late") -> Any:
+    if where == "header":
+        return c.post(ART + "/unpublish", json={"reason": reason}, headers={**headers, "If-Match": value})
+    return c.post(ART + "/unpublish", json={"reason": reason, "expectedRev": value}, headers=headers)
+
+
+def _publish_second_revision(c: Any) -> None:
+    _status(c, *PUBLISHED)
+    assert _revise(c).status_code == 201
+    _status(c, *PUBLISHED)
+
+
+@pytest.mark.parametrize(
+    "where,value,expected",
+    [("header", '"1"', 1), ("header", 'W/"1"', 1), ("header", '"rev-1"', 1), ("header", '"3"', 3), ("body", 1, 1), ("body", "1", 1), ("body", 0, 0)],
+)
+def test_withdrawal_of_another_revision_is_refused(client, where, value, expected) -> None:
+    """The person looked at revision 1; revision 2 was published before the request was sent."""
+    _publish_second_revision(client)
+    before = _dump()
+    r = _withdraw_if(client, where, value)
+    assert (r.status_code, r.json().get("code")) == (412, "PRECONDITION_FAILED"), r.text[:300]
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert r.json()["diagnostics"] == {"expectedRev": expected, "currentRev": 2}
+    assert r.json()["allowedAction"] and r.json()["traceId"]
+    assert _dump() == before and _flags(before)[2] is None and _withdrawals(before) == []
+    assert client.get("/v1/conflicts", headers=ADMIN).json() == []
+    # After a reload the same person can withdraw what they now see
+    assert _withdraw_if(client, "header", '"2"').json()["rev"] == 2
+    assert _withdrawals(_dump()) == [(2, "usr_p")]
+
+
+@pytest.mark.parametrize(
+    "where,value", [("header", '"2"'), ("header", "2"), ("header", 'W/"2"'), ("header", "*"), ("body", 2), ("body", "2"), ("body", None)]
+)
+def test_withdrawal_of_the_current_revision_is_accepted(client, where, value) -> None:
+    _publish_second_revision(client)
+    r = _withdraw_if(client, where, value)
+    assert r.status_code == 200 and r.json() == {
+        "artifactId": PART, "rev": 2, "status": "published", "isStale": True, "unpublishedReason": "late",
+    }
+    assert _flags(_dump()) == (True, "Unpublished: late", "late") and _withdrawals(_dump()) == [(2, "usr_p")]
+
+
+def test_withdrawal_without_a_condition_applies_to_the_current_revision(client) -> None:
+    _publish_second_revision(client)
+    r = _withdraw(client)
+    assert (r.status_code, r.json()["rev"]) == (200, 2)
+    assert _withdrawals(_dump()) == [(2, "usr_p")]
+
+
+@pytest.mark.parametrize(
+    "where,value",
+    [("header", '"abc"'), ("header", ""), ("header", '""'), ("header", '"1", "2"'), ("body", "abc"), ("body", ""), ("body", 1.5), ("body", True), ("body", [1])],
+)
+def test_malformed_revision_is_refused(client, where, value) -> None:
+    _status(client, *PUBLISHED)
+    before = _dump()
+    r = _withdraw_if(client, where, value)
+    assert (r.status_code, r.json().get("code")) == (422, "INVALID_IF_MATCH"), r.text[:300]
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert _dump() == before
+
+
+def test_header_wins_over_the_body(client) -> None:
+    _publish_second_revision(client)
+    before = _dump()
+    for header, body, code in (('"1"', 2, 412), ('"2"', 1, 200)):
+        r = client.post(
+            ART + "/unpublish", json={"reason": "late", "expectedRev": body}, headers={**PUBLISHER, "If-Match": header}
+        )
+        assert r.status_code == code, r.text[:300]
+        assert (_dump() == before) is (code == 412)
+
+
+@pytest.mark.parametrize("value", ['"1"', '"2"', '"abc"'], ids=["old", "current", "malformed"])
+def test_access_is_checked_before_the_revision(client, value) -> None:
+    _publish_second_revision(client)
+    before = _dump()
+    for headers, code in ((READER, 403), (EDITOR, 403), ({**STRANGER, "X-User-Role": "publisher"}, 404)):
+        r = _withdraw_if(client, "header", value, headers=headers)
+        assert r.status_code == code and "diagnostics" not in r.json(), r.text[:300]
+    assert _dump() == before
+
+
+def test_current_revision_still_needs_a_reason(client) -> None:
+    _status(client, *PUBLISHED)
+    before = _dump()
+    r = _withdraw_if(client, "header", '"1"', reason="  ")
+    assert (r.status_code, r.json()["code"]) == (422, "REASON_REQUIRED") and _dump() == before
+
+
+def test_revision_replaced_after_the_condition_was_read_is_409(client, monkeypatch) -> None:
+    """The condition held when the request read the document, so this is the race inside the request."""
+    _status(client, *PUBLISHED)
+    seen = _overtake(monkeypatch, app_main, "unpublish_artifact", lambda: _revise(client))
+    r = _withdraw_if(client, "header", '"1"')
+    assert seen and _dump() == seen
+    _lost(r)
+    assert _flags(seen)[2] is None and _withdrawals(seen) == []

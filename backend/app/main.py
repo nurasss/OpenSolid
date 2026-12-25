@@ -274,10 +274,17 @@ def _parse_preconditions(
     if_match: str | None,
     x_snapshot_version: str | None,
     payload: dict[str, Any],
+    *,
+    reject_empty_rev: bool = False,
 ) -> tuple[int | None, int | None]:
-    """Return (expected_rev, expected_snapshot_version); headers win over body fields."""
+    """Return (expected_rev, expected_snapshot_version); headers win over body fields.
+
+    An empty revision tag counts as no condition unless `reject_empty_rev` is set.
+    """
     raw_rev = if_match if if_match is not None else payload.get("expectedRev")
     try:
+        if reject_empty_rev and raw_rev == "":
+            raise ValueError("The revision tag is empty.")
         expected_rev = parse_if_match_rev(str(raw_rev)) if raw_rev is not None else None
     except ValueError as exc:
         raise ProblemError(
@@ -1668,12 +1675,17 @@ def api_transition_status(
 def api_unpublish(
     artifact_id: str,
     payload: dict[str, Any],
+    if_match: str | None = Header(default=None, alias="If-Match"),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
+    require_permission(principal, "unpublish")  # access comes before the precondition (SYNC-12)
+    expected_rev, _ = _parse_preconditions(
+        principal, if_match, None, {"expectedRev": payload.get("expectedRev")}, reject_empty_rev=True
+    )
     try:
-        res = unpublish_artifact(db, principal, art, str(payload.get("reason", "")))
+        res = unpublish_artifact(db, principal, art, str(payload.get("reason", "")), expected_rev=expected_rev)
     except ConcurrentWriteError as exc:
         db.rollback()
         raise concurrent_write_problem(principal, artifact_id) from exc

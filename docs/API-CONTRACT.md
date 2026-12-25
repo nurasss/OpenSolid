@@ -40,14 +40,14 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 - `GET /v1/assemblies/{artifact_id}/bom`, `POST /v1/assemblies/{artifact_id}/solve`, `POST /v1/assemblies/{artifact_id}/section` — strictly load `(partId, partRev)` from DB (`404 PART_NOT_FOUND` / `PART_REVISION_NOT_FOUND` on missing refs; no fallback boxes or hardcoded volumes).
 - `POST /v1/artifacts/{id}/revisions` — accepts `If-Match` & `Idempotency-Key` (`201 Created` + `rev`, or `202 Accepted` + `operationId` with `Prefer: respond-async`).
 - `POST /v1/artifacts/{id}/status` — lifecycle transition. Publishing an assembly requires every occurrence of its current revision, hidden ones included, to point to an existing part revision of the same organization; otherwise `409 ASSEMBLY_LINKS_BROKEN` with reasons in `diagnostics.issues`, and nothing is written. Drafts with broken links can still be stored and corrected. The transition, `POST /v1/parts/{id}/confirm-contour` and `POST /v1/artifacts/{id}/impact/decide` apply only to the state the request has read; if another request replaced it meanwhile, they return `409 CONCURRENT_WRITE` and write nothing.
-- `POST /v1/artifacts/{id}/unpublish` — records the withdrawal reason and keeps the link, the status and the review signature. It applies only to the revision, content, status and earlier withdrawal reason the request has read; otherwise `409 CONCURRENT_WRITE` and nothing is written.
+- `POST /v1/artifacts/{id}/unpublish` — records the withdrawal reason and keeps the link, the status and the review signature. It applies only to the revision, content, status and earlier withdrawal reason the request has read; otherwise `409 CONCURRENT_WRITE` and nothing is written. Clients should also pass the revision they decided on, in `If-Match` or as `expectedRev` in the body (the header wins if both are sent). If it is not the current revision, the answer is `412 PRECONDITION_FAILED` with `expectedRev` and `currentRev` in `diagnostics`; a malformed or empty value gives `422 INVALID_IF_MATCH`. Neither writes anything or records a conflict. Access (`404`/`403`) is checked first. Without a condition, or with `If-Match: *`, the withdrawal applies to the current revision.
 - `GET /v1/operations/{id}`, `POST /v1/operations/{id}/cancel` — operation tracking & cancellation.
 - `POST /v1/transfers`, `POST /v1/transfers/{id}/accept`, `POST /v1/transfers/{id}/reject` — transactional transfer lifecycle.
 
 ## `SYNC-12` Verification Order
 1. Authenticate & authorize caller role/scope (`401`/`403`) **first**.
 2. Lookup `(org_id, scope, Idempotency-Key)` against canonical SHA-256 semantic fingerprint: exact match → replay; mismatch → `409 OP_MISMATCH`; legacy null fingerprint → `409 OP_UNVERIFIED`.
-3. Only for **new** operations, verify `If-Match` base revision (`412 PRECONDITION_FAILED` records 3-way conflict).
+3. Only for **new** operations, verify `If-Match` base revision (`412 PRECONDITION_FAILED` records 3-way conflict; `unpublish` carries no edit, so it records none).
 
 ## Error Format (`API-03`)
 All errors return `application/problem+json` containing `type`, `title`, `status`, `detail`, `code`, `traceId`, and `allowedAction`.
