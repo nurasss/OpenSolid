@@ -14,7 +14,7 @@ All canonical internal linear units are millimeters (mm).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from OCP.Bnd import Bnd_Box
@@ -204,12 +204,6 @@ def _count_entities(shape: TopoDS_Shape, kind: Any) -> int:
     return int(smap.Extent())
 
 
-def _iter_unique_faces(shape: TopoDS_Shape) -> list[TopoDS_Face]:
-    smap = ShapeIndexedMap()
-    TopExp.MapShapes_s(shape, TopAbs_FACE, smap)
-    return [TopoDS.Face(smap.FindKey(i)) for i in range(1, smap.Extent() + 1)]
-
-
 def _iter_unique_edges(shape: TopoDS_Shape) -> list[TopoDS_Edge]:
     smap = ShapeIndexedMap()
     TopExp.MapShapes_s(shape, TopAbs_EDGE, smap)
@@ -376,21 +370,25 @@ def _semantic_face_key_for_box_normal(
     return f"{p}face"
 
 
-def _rebuild_summaries_and_registry(
+def _track_names(
     shape: TopoDS_Shape,
     feature_id: str,
     prev_registry: TopoRegistry | None,
     op: Any | None = None,
-    preserve_exact_keys: bool = True,
-) -> tuple[TopoRegistry, list[FaceSummary], list[EdgeSummary]]:
-    """Build updated TopoRegistry and face/edge summaries using OCCT op history.
+) -> TopoRegistry:
+    """Build the TopoRegistry of `shape` using OCCT op history.
 
+    Every body needs it, intermediate ones too: a name depends on the whole chain of operations, so a skipped
+    step would give the same face another name, or the same name to another face.
     If `op` splits any previously registered face into > 1 modified faces, marks the old
     TopoRef as SPLIT with explicit candidate refs (NEVER selecting by centroid proximity).
     """
     new_reg = TopoRegistry()
-    faces = _iter_unique_faces(shape)
-    edges = _iter_unique_edges(shape)
+    face_map, edge_map = ShapeIndexedMap(), ShapeIndexedMap()  # compare like IsSame
+    TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, edge_map)
+    faces = [TopoDS.Face(face_map.FindKey(i)) for i in range(1, face_map.Extent() + 1)]
+    edges = [TopoDS.Edge(edge_map.FindKey(i)) for i in range(1, edge_map.Extent() + 1)]
 
     assigned_face_keys: dict[int, TopoRef] = {}
     used_canonicals: set[str] = set()
@@ -414,24 +412,19 @@ def _rebuild_summaries_and_registry(
                 new_reg.mark_deleted(rec.ref)
                 continue
             mod_list = op.Modified(old_shape)
+            # An unmodified face may survive directly
+            survivors = list(mod_list) if mod_list.Extent() > 0 else [old_shape]
             matched_indices: list[int] = []
-            if mod_list.Extent() > 0:
-                for ms in mod_list:
-                    for idx, f in enumerate(faces):
-                        if f.IsSame(ms) and idx not in matched_indices:
-                            matched_indices.append(idx)
-            else:
-                # Unmodified face may survive directly with IsSame
-                for idx, f in enumerate(faces):
-                    if f.IsSame(old_shape):
-                        matched_indices.append(idx)
-                        break
+            for survivor in survivors:
+                idx = face_map.FindIndex(survivor) - 1
+                if idx >= 0 and idx not in matched_indices:
+                    matched_indices.append(idx)
 
             if len(matched_indices) == 0:
                 new_reg.mark_deleted(rec.ref)
             elif len(matched_indices) == 1:
                 idx = matched_indices[0]
-                if preserve_exact_keys and idx not in assigned_face_keys:
+                if idx not in assigned_face_keys:
                     assigned_face_keys[idx] = rec.ref
                     used_canonicals.add(rec.ref.canonical)
             else:
@@ -463,7 +456,6 @@ def _rebuild_summaries_and_registry(
                 )
 
     # Step 2: Assign semantic keys to newly generated faces
-    face_summaries: list[FaceSummary] = []
     # Sort unassigned faces deterministically for repeatable local keys
     unassigned_idxs = [i for i in range(len(faces)) if i not in assigned_face_keys]
     unassigned_props = {i: face_properties(faces[i]) for i in unassigned_idxs}
@@ -496,9 +488,37 @@ def _rebuild_summaries_and_registry(
         used_canonicals.add(tref.canonical)
 
     for idx, f in enumerate(faces):
-        tref = assigned_face_keys[idx]
-        is_planar, loop_count, normal, centroid, area = face_properties(f)
-        new_reg.register(tref, f, shape_index=idx)
+        new_reg.register(assigned_face_keys[idx], f, shape_index=idx)
+
+    # Step 3: Register edges deterministically (preserve old edges if same shape, else assign)
+    assigned_edge_keys: dict[int, TopoRef] = {}
+    if prev_registry is not None:
+        for rec in prev_registry.all_records():
+            if rec.ref.entity_type == "edge" and rec.status == "ACTIVE":
+                old_edge = prev_registry.get_shape(rec.ref)
+                idx = edge_map.FindIndex(old_edge) - 1 if old_edge is not None else -1
+                if idx >= 0:
+                    assigned_edge_keys.setdefault(idx, rec.ref)
+    new_edges = sorted(
+        (i for i in range(len(edges)) if i not in assigned_edge_keys),
+        key=lambda i: _edge_order(_edge_properties(edges[i])[1]),
+    )
+    for seq, idx in enumerate(new_edges):
+        assigned_edge_keys[idx] = TopoRef(feature_id=feature_id, local_key=f"e_{seq}", entity_type="edge")
+    for idx, e in enumerate(edges):
+        new_reg.register(assigned_edge_keys[idx], e, shape_index=idx)
+    return new_reg
+
+
+def _edge_order(mid: tuple[float, float, float]) -> tuple[float, float, float]:
+    return round(mid[2], 3), round(mid[0], 3), round(mid[1], 3)
+
+
+def _summaries(registry: TopoRegistry) -> tuple[list[FaceSummary], list[EdgeSummary]]:
+    """Face and edge measurements under the names that the registry already holds."""
+    face_summaries: list[FaceSummary] = []
+    for tref in registry.active_refs("face"):
+        is_planar, loop_count, normal, centroid, area = face_properties(registry.get_shape(tref))
         face_summaries.append(
             FaceSummary(
                 topo_ref=tref,
@@ -509,44 +529,13 @@ def _rebuild_summaries_and_registry(
                 area_mm2=area,
             )
         )
-
     # Sort face summaries deterministically by canonical key
     face_summaries.sort(key=lambda fs: fs.topo_ref.canonical)
-
-    # Step 3: Register edges deterministically (preserve old edges if same shape, else assign)
-    edge_summaries: list[EdgeSummary] = []
-    old_edges_by_shape: list[tuple[Any, TopoRef]] = []
-    if prev_registry is not None:
-        for rec in prev_registry.all_records():
-            if rec.ref.entity_type == "edge" and rec.status == "ACTIVE":
-                s = prev_registry.get_shape(rec.ref)
-                if s is not None:
-                    old_edges_by_shape.append((s, rec.ref))
-
-    edge_used: set[str] = set()
-    edge_items: list[tuple[TopoDS_Edge, float, tuple[float, float, float]]] = [
-        (e, *_edge_properties(e)) for e in edges
+    edge_summaries = [
+        EdgeSummary(tref, *_edge_properties(registry.get_shape(tref))) for tref in registry.active_refs("edge")
     ]
-    edge_items.sort(key=lambda item: (round(item[2][2], 3), round(item[2][0], 3), round(item[2][1], 3)))
-    new_edge_seq = 0
-    for idx, (e, length, mid) in enumerate(edge_items):
-        matched_ref: TopoRef | None = None
-        for old_s, oref in old_edges_by_shape:
-            if e.IsSame(old_s) and oref.canonical not in edge_used:
-                matched_ref = oref
-                break
-        if matched_ref is None:
-            matched_ref = TopoRef(
-                feature_id=feature_id, local_key=f"e_{new_edge_seq}", entity_type="edge"
-            )
-            new_edge_seq += 1
-        edge_used.add(matched_ref.canonical)
-        new_reg.register(matched_ref, e, shape_index=idx)
-        edge_summaries.append(
-            EdgeSummary(topo_ref=matched_ref, length_mm=length, midpoint=mid)
-        )
-
-    return new_reg, face_summaries, edge_summaries
+    edge_summaries.sort(key=lambda es: _edge_order(es.midpoint))
+    return face_summaries, edge_summaries
 
 
 def wrap_body_result(
@@ -557,47 +546,45 @@ def wrap_body_result(
     op: Any | None = None,
     compute_metrics: bool = True,
 ) -> BodyResult:
-    bbox = compute_bbox(shape)
-    if not compute_metrics:
-        return BodyResult(
-            body_id=body_id,
-            shape=shape,
-            registry=prev_registry if prev_registry is not None else TopoRegistry(),
-            volume_mm3=0.0,
-            surface_area_mm2=0.0,
-            bbox=bbox,
-            solid_count=1,
-            shell_count=1,
-            face_count=0,
-            edge_count=0,
-            is_closed=True,
-            open_edge_count=0,
-            is_valid=True,
-            face_summaries=[],
-            edge_summaries=[],
-            metrics_computed=False,
-        )
-    new_reg, face_sums, edge_sums = _rebuild_summaries_and_registry(
-        shape, feature_id, prev_registry, op=op
-    )
-    is_closed, open_edges = check_closed_manifold(shape)
-    analyzer = BRepCheck_Analyzer(shape, True)
-    return BodyResult(
+    """`compute_metrics=False` postpones only measurements and validity checks, the names are always complete."""
+    body = BodyResult(
         body_id=body_id,
         shape=shape,
-        registry=new_reg,
+        registry=_track_names(shape, feature_id, prev_registry, op=op),
+        volume_mm3=0.0,
+        surface_area_mm2=0.0,
+        bbox=compute_bbox(shape),
+        solid_count=1,
+        shell_count=1,
+        face_count=0,
+        edge_count=0,
+        is_closed=True,
+        open_edge_count=0,
+        is_valid=True,
+        metrics_computed=False,
+    )
+    return with_metrics(body) if compute_metrics else body
+
+
+def with_metrics(body: BodyResult) -> BodyResult:
+    """The same body with the postponed measurements. Its names do not change."""
+    shape = body.shape
+    face_sums, edge_sums = _summaries(body.registry)
+    is_closed, open_edges = check_closed_manifold(shape)
+    return replace(
+        body,
         volume_mm3=compute_volume(shape),
         surface_area_mm2=compute_surface_area(shape),
-        bbox=bbox,
         solid_count=_count_entities(shape, TopAbs_SOLID),
         shell_count=_count_entities(shape, TopAbs_SHELL),
         face_count=len(face_sums),
         edge_count=len(edge_sums),
         is_closed=is_closed,
         open_edge_count=open_edges,
-        is_valid=bool(analyzer.IsValid()),
+        is_valid=bool(BRepCheck_Analyzer(shape, True).IsValid()),
         face_summaries=face_sums,
         edge_summaries=edge_sums,
+        metrics_computed=True,
     )
 
 
@@ -620,6 +607,17 @@ def make_box_body(
     if not box.IsDone():
         raise KernelError("Box creation failed.")
     return wrap_body_result(body_id, box.Shape(), feature_id)
+
+
+def _boolean(op: Any, base: TopoDS_Shape, tool: TopoDS_Shape) -> Any:
+    """Run a boolean once: the constructor with two shapes already builds, a further Build() repeats the work."""
+    arguments, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    arguments.Append(base)
+    tools.Append(tool)
+    op.SetArguments(arguments)
+    op.SetTools(tools)
+    op.Build()
+    return op
 
 
 def op_extrude(
@@ -650,10 +648,9 @@ def op_extrude(
     if base_body is None:
         return wrap_body_result(body_id, tool, feature_id, compute_metrics=compute_metrics)
     if operation == "cut":
-        op = BRepAlgoAPI_Cut(base_body.shape, tool)
+        op = _boolean(BRepAlgoAPI_Cut(), base_body.shape, tool)
     else:
-        op = BRepAlgoAPI_Fuse(base_body.shape, tool)
-    op.Build()
+        op = _boolean(BRepAlgoAPI_Fuse(), base_body.shape, tool)
     if not op.IsDone():
         raise KernelError(f"Boolean {operation} failed in extrude '{feature_id}'.")
     return wrap_body_result(
@@ -703,76 +700,9 @@ def op_cut(
     prism.Build()
     if not prism.IsDone():
         raise KernelError(f"Cut tool prism failed for '{feature_id}'.")
-    cut_op = BRepAlgoAPI_Cut(base_body.shape, prism.Shape())
-    cut_op.Build()
+    cut_op = _boolean(BRepAlgoAPI_Cut(), base_body.shape, prism.Shape())
     if not cut_op.IsDone():
         raise KernelError(f"Boolean cut failed for '{feature_id}'.")
-    return wrap_body_result(
-        body_id,
-        cut_op.Shape(),
-        feature_id,
-        prev_registry=base_body.registry,
-        op=cut_op,
-        compute_metrics=compute_metrics,
-    )
-
-
-def build_cut_tool_shape(
-    base_bbox: BBox,
-    profile: dict[str, Any],
-    depth_mm: float | None = None,
-    through_all: bool = True,
-    plane_origin: tuple[float, float, float] | None = None,
-    plane_normal: tuple[float, float, float] = (0.0, 0.0, 1.0),
-) -> TopoDS_Shape:
-    """Build the prism tool solid for a boolean cut against base_bbox."""
-    sx, sy, sz = base_bbox.size
-    diag = math.sqrt(sx * sx + sy * sy + sz * sz) + 10.0
-    if plane_origin is None:
-        if through_all:
-            plane_origin = (0.0, 0.0, base_bbox.zmin - 1.0)
-            cut_dist = sz + 2.0
-        else:
-            plane_origin = (0.0, 0.0, base_bbox.zmax)
-            cut_dist = -(float(depth_mm or 1.0))
-    else:
-        cut_dist = diag if through_all else float(depth_mm or 1.0)
-
-    ax = _plane_frame(plane_origin, plane_normal)
-    face = build_face_from_profile(profile, ax)
-    vec = gp_Vec(
-        plane_normal[0] * cut_dist,
-        plane_normal[1] * cut_dist,
-        plane_normal[2] * cut_dist,
-    )
-    prism = BRepPrimAPI_MakePrism(face, vec)
-    prism.Build()
-    if not prism.IsDone():
-        raise KernelError("Cut tool prism failed.")
-    return prism.Shape()
-
-
-def op_cut_batch(
-    body_id: str,
-    feature_id: str,
-    base_body: BodyResult,
-    tool_shapes: list[TopoDS_Shape],
-    compute_metrics: bool = True,
-) -> BodyResult:
-    """Exact multi-tool OCCT boolean cut (O(N) instead of O(N^2) sequential cuts)."""
-    if not tool_shapes:
-        return base_body
-    args = List_TopoDS_Shape()
-    args.Append(base_body.shape)
-    tools = List_TopoDS_Shape()
-    for t in tool_shapes:
-        tools.Append(t)
-    cut_op = BRepAlgoAPI_Cut()
-    cut_op.SetArguments(args)
-    cut_op.SetTools(tools)
-    cut_op.Build()
-    if not cut_op.IsDone():
-        raise KernelError(f"Batched boolean cut failed for '{feature_id}'.")
     return wrap_body_result(
         body_id,
         cut_op.Shape(),

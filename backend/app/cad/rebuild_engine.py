@@ -15,15 +15,13 @@ from typing import Any, Literal
 from app.cad.kernel import (
     BodyResult,
     KernelError,
-    build_cut_tool_shape,
     op_chamfer,
     op_cut,
-    op_cut_batch,
     op_extrude,
     op_face_split,
     op_fillet,
     op_revolve,
-    wrap_body_result,
+    with_metrics,
 )
 from app.cad.topo_naming import TopoRef
 from app.core.units import to_mm
@@ -381,10 +379,10 @@ def rebuild_part(
     ordered = topological_sort_features(features)
     topo_ids = [f.feature_id for f in ordered]
 
-    # Determine which nodes strictly require full face/edge/topo summaries & BRepCheck:
+    # Determine which nodes strictly require face/edge measurements & BRepCheck:
     # - The final active feature
     # - Any topo-sensitive feature (face_split/fillet/chamfer/explicit refs) AND all of its ancestors
-    #   so full TopoRegistry history is preserved across intermediate booleans!
+    # Names of faces and edges are tracked through every body regardless of this.
     needs_full_body: set[str] = set()
     active_ids = [f.feature_id for f in ordered if f.state != "SUPPRESSED"]
     if active_ids:
@@ -407,13 +405,6 @@ def rebuild_part(
                 if pid not in needs_full_body:
                     topo_stack.append(pid)
 
-    # Count external children per feature so cut batching NEVER swallows a branch parent!
-    consumer_count: dict[str, int] = {}
-    for f in ordered:
-        if f.state != "SUPPRESSED":
-            for pid in f.parent_ids:
-                consumer_count[pid] = consumer_count.get(pid, 0) + 1
-
     recomputed: list[str] = []
     cached_ids: list[str] = []
     broken_ids: list[str] = []
@@ -426,17 +417,13 @@ def rebuild_part(
     broken_ancestors: set[str] = set()
     latest_valid_body: BodyResult | None = None
 
-    i = 0
-    n_ord = len(ordered)
-    while i < n_ord:
-        feat = ordered[i]
+    for feat in ordered:
         fid = feat.feature_id
         if feat.state == "SUPPRESSED":
             states[fid] = "SUPPRESSED"
             if feat.parent_ids:
                 bodies[fid] = bodies[feat.parent_ids[-1]]
                 hashes[fid] = hashes[feat.parent_ids[-1]]
-            i += 1
             continue
 
         # Propagate upstream broken state without silently dropping dependent errors
@@ -445,7 +432,6 @@ def rebuild_part(
             broken_ids.append(fid)
             feat.state = "NEEDS_REBIND"
             states[fid] = "NEEDS_REBIND"
-            i += 1
             continue
 
         parent_hashes = [hashes.get(pid, "") for pid in feat.parent_ids]
@@ -458,13 +444,7 @@ def rebuild_part(
             c_body = cached_entry[1]
             # NEVER return an intermediate deferred-metrics body as final!
             if fid in needs_full_body and not c_body.metrics_computed:
-                c_body = wrap_body_result(
-                    c_body.body_id,
-                    c_body.shape,
-                    fid,
-                    prev_registry=c_body.registry,
-                    compute_metrics=True,
-                )
+                c_body = with_metrics(c_body)
                 cache.entries[fid] = (in_hash, c_body)
             bodies[fid] = c_body
             hashes[fid] = in_hash
@@ -474,81 +454,9 @@ def rebuild_part(
             states[fid] = "VALID"
             cached_ids.append(fid)
             latest_valid_body = c_body
-            i += 1
             continue
 
-        # Check if we can batch a linear chain of >= 3 consecutive simple cuts with NO branch consumers
-        def _is_batchable_cut(f: Feature, expected_parent: str | None) -> bool:
-            if f.kind != "cut" or f.state == "SUPPRESSED":
-                return False
-            if expected_parent is not None and f.parent_ids != [expected_parent]:
-                return False
-            fp = f.parameters
-            if fp.get("targetFaceRef") or fp.get("supportFaceRef") or fp.get("edgeRefs"):
-                return False
-            sk = sketch_map.get(f.sketch_id) if f.sketch_id else None
-            prof = fp.get("profile") or (sk.get("profile") if sk else None)
-            return prof is not None
-
         base_body = bodies.get(feat.parent_ids[-1]) if feat.parent_ids else None
-        if (
-            base_body is not None
-            and _is_batchable_cut(feat, None)
-            and fid not in needs_full_body
-            and consumer_count.get(fid, 0) <= 1
-        ):
-            batch: list[Feature] = [feat]
-            j = i + 1
-            while j < n_ord:
-                nxt = ordered[j]
-                if not _is_batchable_cut(nxt, batch[-1].feature_id):
-                    break
-                batch.append(nxt)
-                # Stop batch if this node needs full metrics OR has multiple children (branch point!)
-                if nxt.feature_id in needs_full_body or consumer_count.get(nxt.feature_id, 0) > 1:
-                    break
-                j += 1
-            if len(batch) >= 3:
-                try:
-                    tool_shapes = []
-                    for bf in batch:
-                        bp = bf.parameters
-                        bsk = sketch_map.get(bf.sketch_id) if bf.sketch_id else None
-                        bprof_raw = bp.get("profile") or (bsk.get("profile") if bsk else None)
-                        assert bprof_raw is not None
-                        bprof = _profile_to_mm(bprof_raw, bf.unit)
-                        through_all = bool(bp.get("throughAll", True))
-                        depth = None if through_all else _param_mm(bp, "depth", bf.unit, 10.0)
-                        tool_shapes.append(build_cut_tool_shape(base_body.bbox, bprof, depth_mm=depth, through_all=through_all))
-                    last_f = batch[-1]
-                    final_body = op_cut_batch(
-                        f"body_{last_f.feature_id}",
-                        last_f.feature_id,
-                        base_body,
-                        tool_shapes,
-                        compute_metrics=(last_f.feature_id in needs_full_body),
-                    )
-                    for bf in batch:
-                        b_ph = [hashes.get(pid, "") for pid in bf.parent_ids]
-                        b_sk = sketch_map.get(bf.sketch_id) if bf.sketch_id else None
-                        b_hash = _feature_input_hash(bf, b_ph, b_sk)
-                        hashes[bf.feature_id] = b_hash
-                        dirty_ids.add(bf.feature_id)
-                        bf.result_body_id = f"body_{bf.feature_id}"
-                        bf.state = "VALID"
-                        bf.diagnostics = None
-                        states[bf.feature_id] = "VALID"
-                        recomputed.append(bf.feature_id)
-                        if bf is last_f:
-                            bodies[bf.feature_id] = final_body
-                            cache.entries[bf.feature_id] = (b_hash, final_body)
-                            latest_valid_body = final_body
-                        else:
-                            cache.entries.pop(bf.feature_id, None)
-                    i = i + len(batch)
-                    continue
-                except KernelError:
-                    pass
 
         # Recompute this feature and mark ONLY its descendants dirty (not independent sibling branches!)
         dirty_ids.add(fid)
@@ -569,7 +477,6 @@ def rebuild_part(
             if diag is not None:
                 diagnostics.append(diag)
             cache.entries.pop(fid, None)
-            i += 1
             continue
 
         bodies[fid] = body
@@ -580,7 +487,6 @@ def rebuild_part(
         feat.diagnostics = None
         states[fid] = "VALID"
         latest_valid_body = body
-        i += 1
 
     if broken_ids:
         # Preserve the last known valid body from before failure (SLD-N01, behavior on failure)

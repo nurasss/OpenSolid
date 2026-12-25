@@ -196,6 +196,8 @@ def extract_face_loops(body: BodyResult, face_ref: TopoRef) -> dict[str, Any]:
 
     Raises NonPlanarFaceError if the selected face is curved / non-planar.
     """
+    if face_ref.entity_type != "face":
+        raise KernelError(f"'{face_ref.canonical}' is not a face.")
     res = body.registry.resolve(face_ref)
     if not res.ok or res.shape is None:
         raise KernelError(f"Face ref '{face_ref.canonical}' cannot be resolved ({res.status}).")

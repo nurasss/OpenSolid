@@ -32,7 +32,8 @@ from app.cad.exchange_io import (
     extract_face_loops,
     import_step_and_validate,
 )
-from app.cad.kernel import KernelError, tessellate_body
+from app.cad.confirmed_face import RECONFIRM, ContourNotCurrentError, find_confirmed_face, parse_face_ref
+from app.cad.kernel import BodyResult, KernelError, tessellate_body
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
@@ -743,6 +744,10 @@ def get_artifact(
         if rep.body is not None:
             data["mesh"] = tessellate_body(rep.body)
             data["metrics"] = rep.body.to_metrics_dict()
+            try:  # only shown: reading an artifact writes nothing
+                _confirmed_face(art, rev_row, rep.body)
+            except KernelError as exc:
+                data["isStale"], data["staleReason"] = True, str(exc)
     return data
 
 
@@ -1102,6 +1107,52 @@ def api_rebind_part(
     return out
 
 
+def _confirmed_face(art: Artifact, rev_row: Revision, body: BodyResult) -> TopoRef | None:
+    """The face with a confirmed contour of this very revision. None: nothing is confirmed for it, or it is known as stale.
+
+    Raises ContourNotCurrentError if there is a confirmation, but its face is not certain any more.
+    """
+    if art.is_stale or not art.confirmed_contour_face_ref or rev_row.rev != art.current_rev:
+        return None
+    if art.confirmed_contour_hash != rev_row.geometry_hash:
+        raise ContourNotCurrentError(f"The contour was confirmed for other geometry; {RECONFIRM}")
+    data = art.confirmed_contour_data
+    contour = data if data and data.get("rev") == rev_row.rev else None
+    return find_confirmed_face(body, art.confirmed_contour_face_ref, contour, rev_row.metrics)
+
+
+def _requested_face(
+    principal: Principal, art: Artifact, rev_row: Revision, body: BodyResult, face_ref: str | None
+) -> TopoRef:
+    """Face of a DXF or of the loops: the given one, else the confirmed one, else the first horizontal one."""
+    try:
+        if not face_ref or face_ref == art.confirmed_contour_face_ref:
+            if confirmed := _confirmed_face(art, rev_row, body):
+                return confirmed
+        if face_ref:
+            return parse_face_ref(face_ref)
+    except ContourNotCurrentError as exc:
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "The confirmed contour does not match the present geometry",
+            str(exc),
+            "Select the face, check its loops and confirm the contour again.",
+            trace_id=principal.trace_id,
+        ) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
+    top = next((f for f in body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
+    if top is None:
+        raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify face_ref.", trace_id=principal.trace_id)
+    return top.topo_ref
+
+
+def _face_problem(principal: Principal, exc: KernelError) -> ProblemError:
+    title = "Non-planar face rejected" if isinstance(exc, NonPlanarFaceError) else "Face cannot be used"
+    return ProblemError(422, "NON_PLANAR_FACE", title, str(exc), "Select a planar face.", trace_id=principal.trace_id)
+
+
 @app.get("/v1/parts/{artifact_id}/face-loops")
 def api_get_face_loops(
     artifact_id: str,
@@ -1116,18 +1167,11 @@ def api_get_face_loops(
     rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
-    if face_ref:
-        parts = face_ref.split(":", 2)
-        tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
-    else:
-        top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-        if top is None:
-            raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify face_ref.", trace_id=principal.trace_id)
-        tref = top.topo_ref
+    tref = _requested_face(principal, art, rev_row, rep.body, face_ref)
     try:
         loops = extract_face_loops(rep.body, tref)
-    except NonPlanarFaceError as exc:
-        raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
     return {
         **loops,
         "artifactId": art.artifact_id,
@@ -1170,8 +1214,8 @@ def api_confirm_contour(
 
     try:
         loops = extract_face_loops(rep.body, tref)
-    except NonPlanarFaceError as exc:
-        raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
 
     metrics = rep.body.to_metrics_dict()
     ghash = compute_geometry_hash(metrics, snapshot=rev_row.snapshot)
@@ -1232,14 +1276,7 @@ def api_export_part(
         media = "model/stl"
         ext = "stl"
     elif fmt_low == "dxf":
-        if face_ref:
-            parts = face_ref.split(":", 2)
-            tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
-        else:
-            top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-            if top is None:
-                raise ProblemError(422, "NO_PLANAR_FACE", "No planar face found", "Select a planar face.", "Specify face_ref.", trace_id=principal.trace_id)
-            tref = top.topo_ref
+        tref = _requested_face(principal, art, rev_row, rep.body, face_ref)
         try:
             data, meta = export_face_dxf_bytes(rep.body, tref)
         except (NonPlanarFaceError, KernelError) as exc:
