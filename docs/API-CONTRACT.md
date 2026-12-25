@@ -39,6 +39,7 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 - `POST /v1/assemblies/{artifact_id}/occurrences` `*`, `PATCH /v1/assemblies/{artifact_id}/occurrences/{occ_id}` `*` — add/update occurrences (immutable-revision guarded).
 - `GET /v1/assemblies/{artifact_id}/bom`, `POST /v1/assemblies/{artifact_id}/solve`, `POST /v1/assemblies/{artifact_id}/section` — strictly load `(partId, partRev)` from DB (`404 PART_NOT_FOUND` / `PART_REVISION_NOT_FOUND` on missing refs; no fallback boxes or hardcoded volumes).
 - `POST /v1/artifacts/{id}/revisions` — accepts `If-Match` & `Idempotency-Key` (`201 Created` + `rev`, or `202 Accepted` + `operationId` with `Prefer: respond-async`).
+- `POST /v1/artifacts/{id}/status` — lifecycle transition. Publishing an assembly requires every occurrence of its current revision, hidden ones included, to point to an existing part revision of the same organization; otherwise `409 ASSEMBLY_LINKS_BROKEN` with reasons in `diagnostics.issues`, and nothing is written. Drafts with broken links can still be stored and corrected. The transition, `POST /v1/parts/{id}/confirm-contour` and `POST /v1/artifacts/{id}/impact/decide` apply only to the state the request has read; if another request replaced it meanwhile, they return `409 CONCURRENT_WRITE` and write nothing.
 - `GET /v1/operations/{id}`, `POST /v1/operations/{id}/cancel` — operation tracking & cancellation.
 - `POST /v1/transfers`, `POST /v1/transfers/{id}/accept`, `POST /v1/transfers/{id}/reject` — transactional transfer lifecycle.
 

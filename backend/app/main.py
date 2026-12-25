@@ -87,6 +87,7 @@ from app.services.revision_service import (
     ConcurrentWriteError,
     apply_impact_decision,
     build_impact_preview,
+    claim_contour_confirmation,
     claim_snapshot_write,
     commit_revision_transaction,
     compute_geometry_hash,
@@ -1016,9 +1017,13 @@ def api_rebuild_part(
                 art.confirmed_contour_data = None
             rev_row.metrics = resp["metrics"]
             rev_row.geometry_hash = new_hash
-        elif rep.release_blocked:
+        elif rep.release_blocked or art.confirmed_contour_hash:
             art.is_stale = True
-            art.stale_reason = "Rebuild blocked by unresolved topological reference."
+            art.stale_reason = (
+                "Rebuild blocked by unresolved topological reference."
+                if rep.release_blocked
+                else "The part has no body any more; planar contour must be re-confirmed."
+            )
             art.confirmed_contour_hash = None
             art.confirmed_contour_face_ref = None
             art.confirmed_contour_data = None
@@ -1163,12 +1168,18 @@ def api_confirm_contour(
 
     metrics = rep.body.to_metrics_dict()
     ghash = compute_geometry_hash(metrics, snapshot=rev_row.snapshot)
+    try:
+        claim_contour_confirmation(
+            db,
+            art,
+            geometry_hash=ghash,
+            face_ref=tref.canonical,
+            data={**loops, "rev": rev_row.rev, "geometryHash": ghash},
+        )
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise concurrent_write_problem(principal, artifact_id) from exc
     rev_row.geometry_hash = ghash
-    art.confirmed_contour_hash = ghash
-    art.confirmed_contour_face_ref = tref.canonical
-    art.confirmed_contour_data = {**loops, "rev": rev_row.rev, "geometryHash": ghash}
-    art.is_stale = False
-    art.stale_reason = None
     log_audit(
         db,
         principal,
@@ -1641,7 +1652,14 @@ def api_transition_status(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    res = transition_revision_status(db, principal, art, str(payload["targetStatus"]), payload.get("reason"))
+    try:
+        res = transition_revision_status(db, principal, art, str(payload["targetStatus"]), payload.get("reason"))
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise concurrent_write_problem(principal, artifact_id) from exc
+    except ProblemError:
+        db.rollback()
+        raise
     db.commit()
     return res
 
@@ -1679,7 +1697,11 @@ def api_impact_decide(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    res = apply_impact_decision(db, principal, art, str(payload["decision"]), payload.get("reason"))
+    try:
+        res = apply_impact_decision(db, principal, art, str(payload["decision"]), payload.get("reason"))
+    except ConcurrentWriteError as exc:
+        db.rollback()
+        raise concurrent_write_problem(principal, artifact_id) from exc
     db.commit()
     return res
 

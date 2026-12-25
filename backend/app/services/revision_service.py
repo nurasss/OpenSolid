@@ -14,6 +14,7 @@ from app.core.audit import log_audit
 from app.core.errors import ProblemError
 from app.core.security import Principal, require_permission
 from app.db.models import Artifact, ConflictContext, ConflictRecord, OutboxEvent, Revision, Transfer
+from app.services.publish_links import ensure_assembly_links_publishable
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"in_review"},
@@ -91,7 +92,11 @@ def transition_revision_status(
     target_status: str,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Enforce REV-01 lifecycle state machine with role guards and non-destructive signatures."""
+    """Enforce REV-01 lifecycle state machine with role guards and non-destructive signatures.
+
+    Raises ConcurrentWriteError if the state it was decided on is gone. The caller owns the transaction and
+    must roll it back on any error: a refused publication has already claimed the artifact row.
+    """
     if target_status == "in_review":
         require_permission(principal, "submit_review")
     elif target_status == "approved":
@@ -123,11 +128,20 @@ def transition_revision_status(
             trace_id=principal.trace_id,
         )
 
+    prev_status = artifact.status
+    # From here on this request owns the artifact row: revision, status and content stay as they are until
+    # the caller commits or rolls back, so the checks below and the decision refer to the same state.
+    _claim_status_change(db, artifact, target_status)
+
+    if target_status == "published":
+        ensure_assembly_links_publishable(db, principal, artifact)
+
     rev_row = db.execute(
         select(Revision).where(
             Revision.artifact_id == artifact.artifact_id,
             Revision.rev == artifact.current_rev,
-        )
+        ),
+        execution_options={"populate_existing": True},
     ).scalar_one_or_none()
 
     if target_status == "published" and rev_row is not None and rev_row.release_blocked:
@@ -140,8 +154,6 @@ def transition_revision_status(
             trace_id=principal.trace_id,
         )
 
-    prev_status = artifact.status
-    artifact.status = target_status
     if rev_row is not None:
         rev_row.status = target_status
         if target_status == "approved":
@@ -294,7 +306,11 @@ def apply_impact_decision(
     decision: str,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """REV-03: Apply impact review decision (accept_draft | defer | pin_previous)."""
+    """REV-03: Apply impact review decision (accept_draft | defer | pin_previous).
+
+    Raises ConcurrentWriteError (nothing written, caller rolls back) if the reviewed geometry was replaced:
+    an old "accept" must not clear the stale flag that the new geometry has set.
+    """
     require_permission(principal, "edit")
     if decision not in ("accept_draft", "defer", "pin_previous"):
         raise ProblemError(
@@ -314,15 +330,14 @@ def apply_impact_decision(
             "Provide a reason explaining why the previous revision is retained.",
             trace_id=principal.trace_id,
         )
-    if decision == "accept_draft":
-        artifact.is_stale = False
-        artifact.stale_reason = None
-    elif decision == "defer":
-        artifact.is_stale = True
-        artifact.stale_reason = reason or "Impact update deferred by user."
+    stale_reason = None
+    if decision == "defer":
+        stale_reason = reason or "Impact update deferred by user."
     elif decision == "pin_previous":
-        artifact.is_stale = True
-        artifact.stale_reason = f"Pinned to previous revision: {reason}"
+        stale_reason = f"Pinned to previous revision: {reason}"
+    _write_flags_for_observed_snapshot(
+        db, artifact, is_stale=decision != "accept_draft", stale_reason=stale_reason
+    )
 
     log_audit(
         db,
@@ -377,9 +392,63 @@ def claim_snapshot_write(db: Session, artifact: Artifact, *, new_revision: bool 
         .values(current_rev=new_rev, snapshot_version=ver + 1),
     ):
         raise ConcurrentWriteError(artifact.artifact_id)
-    artifact.current_rev = new_rev
-    artifact.snapshot_version = ver + 1
+    # Status and contour do not move the version. Without this the ORM would compare the caller's changes
+    # with outdated values and skip some of them, e.g. leave a new revision `in_review`.
+    db.refresh(artifact)
     return new_rev, ver + 1
+
+
+def _claim_status_change(db: Session, artifact: Artifact, target_status: str) -> None:
+    """Move the artifact to `target_status` only from the revision and status this request observed."""
+    same_state = [
+        Artifact.artifact_id == artifact.artifact_id,
+        Artifact.org_id == artifact.org_id,
+        Artifact.current_rev == artifact.current_rev,
+        Artifact.status == artifact.status,
+    ]
+    if artifact.status != "draft":
+        # A decision covers exact content: the document may have been returned, edited and submitted again.
+        # A draft is submitted as it is at this moment, including an edit that has just been committed.
+        same_state.append(Artifact.snapshot_version == snapshot_version_of(artifact))
+    if not _updated_one(db, update(Artifact).where(*same_state).values(status=target_status)):
+        raise ConcurrentWriteError(artifact.artifact_id)
+    db.refresh(artifact)
+
+
+def claim_contour_confirmation(
+    db: Session, artifact: Artifact, *, geometry_hash: str, face_ref: str, data: dict[str, Any]
+) -> None:
+    """Confirm a contour only for the revision and snapshot version it was computed from.
+
+    The snapshot itself does not change, so its version stays the same.
+    Raises ConcurrentWriteError (nothing written, caller rolls back) if the geometry was replaced.
+    """
+    _write_flags_for_observed_snapshot(
+        db,
+        artifact,
+        confirmed_contour_hash=geometry_hash,
+        confirmed_contour_face_ref=face_ref,
+        confirmed_contour_data=data,
+        is_stale=False,
+        stale_reason=None,
+    )
+
+
+def _write_flags_for_observed_snapshot(db: Session, artifact: Artifact, **values: Any) -> None:
+    """Write artifact fields only while the revision and snapshot version this request observed are current."""
+    if not _updated_one(
+        db,
+        update(Artifact)
+        .where(
+            Artifact.artifact_id == artifact.artifact_id,
+            Artifact.org_id == artifact.org_id,
+            Artifact.current_rev == artifact.current_rev,
+            Artifact.snapshot_version == snapshot_version_of(artifact),
+        )
+        .values(**values),
+    ):
+        raise ConcurrentWriteError(artifact.artifact_id)
+    db.refresh(artifact)
 
 
 def concurrent_write_problem(principal: Principal, artifact_id: str) -> ProblemError:
