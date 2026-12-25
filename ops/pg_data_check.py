@@ -32,6 +32,10 @@ BATCH = 5000
 Key = tuple[str, tuple[str, ...]]  # table, columns
 
 
+class Unreadable(ValueError):
+    """The text is not what pg_dump writes. The message never quotes it."""
+
+
 @dataclass
 class Sequence:
     kind: str
@@ -208,7 +212,7 @@ class PgData:
             return
         fields = line.rstrip(b"\n").split(b"\t")
         if len(fields) != self._width:
-            raise ValueError("a row has a wrong number of columns")
+            raise Unreadable("a row has a wrong number of columns")
         for key, positions, batch in self._active:
             values = [fields[i] for i in positions]
             if rb"\N" not in values:  # NULL: neither a duplicate nor a reference
@@ -233,7 +237,7 @@ class PgData:
         elif self._entry and self._entry[0] == "SEQUENCE SET" and line.startswith("SELECT "):
             m = re.fullmatch(r"SELECT pg_catalog\.setval\('((?:[^']|'')+)', (-?\d+), (true|false)\);\n", line)
             if not m or _literal(m[1]) not in self._sequences:
-                raise ValueError(f"unreadable value of sequence {self._entry[1]}")
+                raise Unreadable(f"unreadable value of sequence {self._entry[1]}")
             sequence = self._sequences[_literal(m[1])]
             sequence.last, sequence.called = int(m[2]), m[3] == "true"
 

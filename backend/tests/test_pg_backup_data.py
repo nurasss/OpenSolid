@@ -177,6 +177,8 @@ class Case:
         self.env = {"DATABASE_URL": self.url, "OPENSOLID_DATA_DIR": str(data), "BACKUP_DIR": str(out)}
 
     def backup(self, **env: str) -> subprocess.CompletedProcess[str]:
+        """With a new trial database, unless the test sets its own or "" for none."""
+        env.setdefault("BACKUP_TRIAL_DATABASE_URL", self.server.create())
         return _run("backup.sh", **{**self.env, **env})
 
     def latest(self) -> tuple[str, bytes] | None:
@@ -258,7 +260,8 @@ def test_faulty_source_never_replaces_latest(case: Case, fault: str) -> None:
 def test_what_reading_cannot_decide_needs_a_trial_restore(case: Case) -> None:
     assert case.backup().returncode == 0
     _sql(case.url, "CREATE TABLE extra (a int CHECK (a > 0), b text)", "CREATE UNIQUE INDEX partial ON extra (b) WHERE a > 5")
-    _refused(case, 3, "cannot prove that this can be restored: constraint of extra, unique index partial")
+    message = "cannot prove that this can be restored: constraint of extra, unique index partial"
+    _refused(case, 3, message, BACKUP_TRIAL_DATABASE_URL="")
     res = case.backup(BACKUP_TRIAL_DATABASE_URL=case.server.create())
     assert res.returncode == 0 and "live restore OK" in res.stdout and case.latest(), res.stderr
 
@@ -343,7 +346,7 @@ def test_impossible_trial_restore_is_not_success(case: Case) -> None:
     _refused(case, 3, "BACKUP_TRIAL_DATABASE_URL is not available", BACKUP_TRIAL_DATABASE_URL=absent)
     refusing = case.server.create()
     _sql(refusing, f'ALTER DATABASE "{make_url(refusing).database}" SET default_transaction_read_only = on')
-    _refused(case, 1, "CANNOT BE RESTORED", BACKUP_TRIAL_DATABASE_URL=refusing)
+    _refused(case, 3, "PostgreSQL error 25006", BACKUP_TRIAL_DATABASE_URL=refusing)
 
 
 SLOW = (  # not a table, so the database still counts as empty

@@ -261,7 +261,8 @@ def new_db() -> Iterator[Callable[[], str]]:
 def pg_copy(new_db, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     data, url = tmp_path_factory.mktemp("pgsrc"), new_db()
     digest = _fill(url, data)
-    return _backup(tmp_path_factory.mktemp("pgbak"), DATABASE_URL=url, OPENSOLID_DATA_DIR=str(data)), digest
+    env = {"DATABASE_URL": url, "OPENSOLID_DATA_DIR": str(data), "BACKUP_TRIAL_DATABASE_URL": new_db()}
+    return _backup(tmp_path_factory.mktemp("pgbak"), **env), digest
 
 
 @needs_pg

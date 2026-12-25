@@ -219,7 +219,8 @@ class Site:
         self.good = self.passes()
 
     def backup(self) -> tuple[subprocess.CompletedProcess[str], Path]:
-        res = _run("backup.sh", DATABASE_URL=self.url, OPENSOLID_DATA_DIR=str(self.folder), BACKUP_DIR=str(self.out))
+        trial = {"BACKUP_TRIAL_DATABASE_URL": self.new_url("pg")} if self.kind == "pg" else {}
+        res = _run("backup.sh", DATABASE_URL=self.url, OPENSOLID_DATA_DIR=str(self.folder), BACKUP_DIR=str(self.out), **trial)
         return res, max(self.out.glob("opensolid-backup-*.tar.gz"))
 
     def verify(self, archive: Path) -> tuple[subprocess.CompletedProcess[str], str]:
