@@ -233,6 +233,10 @@ def test_two_windows_send_an_edit_once(stand: Stand) -> None:
     b.clock.install()
     b.goto(stand.url)
     expect(b.get_by_test_id("volume-value")).to_be_visible()
+    b.wait_for_load_state("networkidle")
+    now = max(a.evaluate("Date.now() / 1000"), b.evaluate("Date.now() / 1000")) + 1
+    a.clock.pause_at(now)
+    b.clock.pause_at(now)
     gates = [Gate(a, "drop"), Gate(b, "drop")]
     edit(a, 14)
     expect_status(a, "pending", 1)
