@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 import time
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from pathlib import Path
 from typing import IO, Any
@@ -30,6 +30,7 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ops"))
+from pg_data_check import PgData, read_structure  # noqa: E402
 from schema_check import PgSchema, Schema, additions, read_sqlite, schema_problem  # noqa: E402
 
 SQLITE_NAME, PG_NAME, MANIFEST = "opensolid.db", "opensolid.pgdump", "MANIFEST.sha256"
@@ -37,6 +38,10 @@ REQUIRED = ("projects", "artifacts", "revisions")
 AUDIT_COLUMNS = ("org_id", "action", "outcome", "meta")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CHUNK = 1 << 20
+SERVER_FAILED = re.compile(
+    r"server closed the connection|terminating connection|no connection to the server|connection to server"
+    r"|could not receive data|No space left on device|out of memory"
+)
 
 Files = dict[str, tuple[str, int]]  # path inside the archive -> (sha256, size)
 AuditRow = tuple[str, str, str, str | None]  # org_id, action, outcome, meta as JSON text
@@ -45,9 +50,19 @@ AuditRow = tuple[str, str, str, str | None]  # org_id, action, outcome, meta as 
 class Damaged(Exception):
     """The backup is corrupt or incomplete (exit 1)."""
 
+    title = "Backup INCOMPLETE"
 
-class WrongSchema(Damaged):
-    """The copy is faithful, but the structure of the database itself does not match its version (exit 1)."""
+
+class NotReady(Damaged):
+    """The copy is faithful, but the database itself has a wrong structure or cannot take new rows (exit 1)."""
+
+    title = "Backup saved in full, but the DATABASE IS NOT READY"
+
+
+class NotRestorable(Damaged):
+    """The copy is faithful, but PostgreSQL refuses to restore it (exit 1)."""
+
+    title = "Backup saved, but it CANNOT BE RESTORED"
 
 
 class NotDone(Exception):
@@ -58,11 +73,11 @@ def note(message: str) -> None:
     print(f"Note: {message}")
 
 
-def _damaged(title: str, items: Iterable[str]) -> None:
+def _damaged(title: str, items: Iterable[str], error: type[Damaged] = Damaged) -> None:
     items = sorted(items)
     if items:
         more = f" (+{len(items) - 10} more)" if len(items) > 10 else ""
-        raise Damaged(f"{title}: {', '.join(items[:10])}{more}")
+        raise error(f"{title}: {', '.join(items[:10])}{more}")
 
 
 def _copy_hashed(src: IO[bytes], dst: IO[bytes] | None = None) -> tuple[str, int]:
@@ -167,6 +182,7 @@ def backup() -> int:
     url = os.environ.get("DATABASE_URL", "")
     data_dir = Path(os.environ.get("OPENSOLID_DATA_DIR") or ROOT / "data").absolute()
     out_dir = Path(os.environ.get("BACKUP_DIR") or ROOT / "ops" / "backups").absolute()
+    trial_url = os.environ.get("BACKUP_TRIAL_DATABASE_URL", "")
     with tempfile.TemporaryDirectory(prefix="opensolid-backup-") as tmp:
         stage = Path(tmp)
         # The database goes first: the application stores a blob before it commits the reference,
@@ -187,11 +203,21 @@ def backup() -> int:
             _dump_sqlite(source, stage / SQLITE_NAME)
         _copy_blobs(data_dir / "blobs", stage / "blobs")
         files = _write_manifest(stage)
-        problem = None
+        problem = doubt = None
         try:
-            check_content(stage, files)
+            counts, unproven = check_content(stage, files)
+            if pg and trial_url:
+                _restore_pg(stage / PG_NAME, "BACKUP_TRIAL_DATABASE_URL", trial_url, counts, files)
+            elif unproven:
+                doubt = f"reading alone cannot prove that this can be restored: {unproven}. Set BACKUP_TRIAL_DATABASE_URL"
+            elif pg:
+                note("keys, references and counters were checked by reading, the archive was not restored (BACKUP_TRIAL_DATABASE_URL)")
+            elif trial_url:
+                note("BACKUP_TRIAL_DATABASE_URL is ignored, this is a SQLite backup")
         except Damaged as exc:
             problem = exc  # an incomplete copy is still better than none: keep it, but never call it good
+        except (NotDone, OSError, sqlite3.Error) as exc:
+            doubt = f"the check was not completed: {exc}"
 
         out_dir.mkdir(parents=True, exist_ok=True)
         while (archive := out_dir / f"opensolid-backup-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.tar.gz").exists():
@@ -209,11 +235,14 @@ def backup() -> int:
         finally:
             partial.unlink(missing_ok=True)
     if problem:
-        title = "Backup saved in full, but the DATABASE IS NOT READY" if isinstance(problem, WrongSchema) else "Backup INCOMPLETE"
-        print(f"{title}, latest.tar.gz left unchanged: {archive}\n{problem}", file=sys.stderr)
+        print(f"{problem.title}, latest.tar.gz left unchanged: {archive}\n{problem}", file=sys.stderr)
         return 1
+    if doubt:
+        print(f"Backup saved, but NOT CONFIRMED, latest.tar.gz left unchanged: {archive}\n{doubt}", file=sys.stderr)
+        return 3
     link = out_dir / "latest.tar.gz"
     new_link = out_dir / f".latest.{os.getpid()}"
+    new_link.unlink(missing_ok=True)  # left by a killed process with the same number
     new_link.symlink_to(archive.name)  # relative, so the directory can be moved
     new_link.replace(link)
     print(f"Backup created: {archive}")
@@ -344,7 +373,7 @@ def _check_counts(counts: dict[str, int]) -> str:
 def _check_schema(schema: Schema, versions: list[str], behaviour: list[str]) -> None:
     """Called last, so that the operator already knows whether the saved data itself is readable."""
     if problem := schema_problem(schema, versions):
-        raise WrongSchema(f"Interrupted migration or wrong schema version: {problem}. See docs/OPERATIONS.md, interrupted migration")
+        raise NotReady(f"Interrupted migration or wrong schema version: {problem}. See docs/OPERATIONS.md, interrupted migration")
     if other := [*additions(schema), *behaviour]:
         more = f" (+{len(other) - 10} more)" if len(other) > 10 else ""
         note(f"objects that no OpenSolid migration creates, their effect is not checked: {', '.join(other[:10])}{more}")
@@ -391,7 +420,7 @@ def _copy_field(raw: bytes) -> str | None:
 
 
 def _scan_pgdump(
-    lines: Iterable[bytes], counts: dict[str, int], schema: PgSchema, versions: list[str]
+    lines: Iterable[bytes], counts: dict[str, int], schema: PgSchema, data: PgData, versions: list[str]
 ) -> Iterator[AuditRow]:
     """Read the SQL script produced by pg_restore: structure, version, rows of every table; yield audit_logs."""
     table, columns, utf8 = None, [], False
@@ -404,12 +433,15 @@ def _scan_pgdump(
                 table = m[1].decode()
                 columns = [c.strip().strip(b'"') for c in m[2].split(b",")]
                 counts[table] = 0
+                data.copy(table, m[2].decode())
             else:
                 schema.feed(line)
+                data.other(line)
         elif line == b"\\.\n":
             table = None
         else:
             counts[table] += 1
+            data.row(line)
             if table == "public.audit_logs":
                 row = dict(zip(columns, line.rstrip(b"\n").split(b"\t"), strict=True))
                 # A missing column is reported by the schema check
@@ -419,19 +451,13 @@ def _scan_pgdump(
                 versions.append(_copy_field(line.rstrip(b"\n")) or "")
 
 
-def _check_pgdump(path: Path, files: Files) -> dict[str, int]:
-    """Decompress and read every row (each data block has a checksum). Unlike `pg_restore --list` this sees damage outside the table of contents."""
-    _need("pg_restore")
-    counts: dict[str, int] = {}
-    reader = PgSchema()
-    versions: list[str] = []
+def _read_pgdump[T](path: Path, options: list[str], use: Callable[[IO[bytes]], T]) -> T:
+    """Pass the SQL text of the archive to `use`. Nothing is executed."""
     with tempfile.TemporaryFile() as err:
-        # --clean only adds DROP statements to the text, so that they are read too. Nothing is executed
-        cmd = ["pg_restore", "--clean", "--if-exists", "-f", "-", str(path)]
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err) as proc:
+        with subprocess.Popen(["pg_restore", *options, "-f", "-", str(path)], stdout=subprocess.PIPE, stderr=err) as proc:
             assert proc.stdout
             try:
-                rows = list(_scan_pgdump(proc.stdout, counts, reader, versions))
+                result = use(proc.stdout)
             except (ValueError, KeyError) as exc:
                 proc.kill()
                 raise Damaged(f"PostgreSQL archive has unreadable text or rows: {exc}") from exc
@@ -439,17 +465,39 @@ def _check_pgdump(path: Path, files: Files) -> dict[str, int]:
         message = err.read().decode(errors="replace").strip()
     if proc.returncode:
         raise Damaged(f"pg_restore cannot read the PostgreSQL archive: {message}")
-    summary = _check_counts({t.removeprefix("public."): n for t, n in counts.items()})
-    schema = reader.read()
-    if not schema.get("audit_logs", {}).keys() >= set(AUDIT_COLUMNS):
-        _check_schema(schema, versions, reader.behaviour())  # explains more than the link check below
-    print(f"PostgreSQL archive content OK (read in full, not restored): {summary}, {_check_links(rows, files)}")
-    _check_schema(schema, versions, reader.behaviour())
-    return counts
+    return result
 
 
-def check_content(root: Path, files: Files) -> dict[str, int]:
-    """Checks that need no database server. Returns row counts of a PostgreSQL archive."""
+def _check_pgdump(path: Path, files: Files) -> tuple[dict[str, int], str]:
+    """Decompress and read every row (each data block has a checksum). Unlike `pg_restore --list` this sees damage outside the table of contents."""
+    _need("pg_restore")
+    counts: dict[str, int] = {}
+    reader = PgSchema()
+    versions: list[str] = []
+    # Constraints follow the rows in the text, so the structure is read first
+    with closing(_read_pgdump(path, ["--schema-only"], read_structure)) as data:
+        # --clean only adds DROP statements to the text, so that they are read too
+        rows = _read_pgdump(
+            path, ["--clean", "--if-exists"], lambda text: list(_scan_pgdump(text, counts, reader, data, versions))
+        )
+        summary = _check_counts({t.removeprefix("public."): n for t, n in counts.items()})
+        schema = reader.read()
+        if not schema.get("audit_logs", {}).keys() >= set(AUDIT_COLUMNS):
+            _check_schema(schema, versions, reader.behaviour())  # explains more than the link check below
+        print(f"PostgreSQL archive content OK (read in full, not restored): {summary}, {_check_links(rows, files)}")
+        _check_schema(schema, versions, reader.behaviour())
+        problems, notes = data.counter_problems()
+        hint = "See docs/OPERATIONS.md, unusable PostgreSQL copy"
+        also = f". Also counters: {', '.join(problems)}" if problems else ""
+        _damaged(f"Stored rows violate the keys of the database{also}. {hint}. Keys", data.key_problems(), NotRestorable)
+        _damaged(f"New rows cannot be saved, PostgreSQL counters are wrong. {hint}. Counters", problems, NotReady)
+        if notes:
+            note(f"PostgreSQL counters: {', '.join(notes)}")
+        return counts, ", ".join(sorted(data.unproven)[:10])
+
+
+def check_content(root: Path, files: Files) -> tuple[dict[str, int], str]:
+    """Checks that need no database server. For PostgreSQL returns row counts and what only a restore can prove."""
     _check_blobs(files)
     present = [n for n in (SQLITE_NAME, PG_NAME) if n in files]
     if len(present) != 1:
@@ -457,14 +505,14 @@ def check_content(root: Path, files: Files) -> dict[str, int]:
     if present == [PG_NAME]:
         return _check_pgdump(root / PG_NAME, files)
     _check_sqlite(root / SQLITE_NAME, files)
-    return {}
+    return {}, ""
 
 
 # ---------------- Restore into a database ----------------
-def _restore_pg(dump: Path, url: str, counts: dict[str, int], files: Files) -> None:
+def _restore_pg(dump: Path, variable: str, url: str, counts: dict[str, int], files: Files) -> None:
     target = pg_target(url)
     if not target:
-        raise NotDone("VERIFY_DATABASE_URL must be a postgresql:// URL")
+        raise NotDone(f"{variable} must be a postgresql:// URL")
     try:
         import psycopg
     except ImportError as exc:
@@ -481,16 +529,19 @@ def _restore_pg(dump: Path, url: str, counts: dict[str, int], files: Files) -> N
                 " AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')"
             ).fetchone()[0]
     except psycopg.Error as exc:
-        raise NotDone(f"VERIFY_DATABASE_URL is not available: {exc}") from exc
+        raise NotDone(f"{variable} is not available: {exc}") from exc
     if used:
-        raise NotDone("VERIFY_DATABASE_URL is not empty. Nothing was changed. Create a new empty database for each check")
+        raise NotDone(f"{variable} is not empty. Nothing was changed. Create a new empty database for each check")
 
     cmd = ["pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges"]
-    res = subprocess.run([*cmd, "-d", target[0], str(dump)], env=target[1], stderr=subprocess.PIPE, check=False)
+    env = {**target[1], "LC_ALL": "C"}  # its messages are read below
+    res = subprocess.run([*cmd, "-d", target[0], str(dump)], env=env, stderr=subprocess.PIPE, check=False)
     if res.returncode:
         # Only its own lines: DETAIL and CONTEXT of the server quote stored rows
         lines = [x for x in res.stderr.decode(errors="replace").splitlines() if x.startswith("pg_restore: error:")]
-        raise Damaged(f"pg_restore could not restore the archive: {' '.join(lines)}")
+        if any(SERVER_FAILED.search(x) for x in lines):  # says nothing about the archive
+            raise NotDone(f"the server of {variable} did not complete the restore: {' '.join(lines)}")
+        raise NotRestorable(f"pg_restore could not restore the archive: {' '.join(lines)}")
     try:
         with connect() as conn:
             restored = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in counts}
@@ -536,17 +587,18 @@ def verify(args: list[str]) -> int:
         root = Path(tmp)
         files = _extract(archive, root)
         _check_manifest(root, files)
-        counts = check_content(root, files)
+        counts, unproven = check_content(root, files)
         if SQLITE_NAME in files:
             if verify_url:
                 note("VERIFY_DATABASE_URL is ignored, this is a SQLite backup")
             _report_assembly_links(f"sqlite:///{root / SQLITE_NAME}")
         elif verify_url:
-            _restore_pg(root / PG_NAME, verify_url, counts, files)
+            _restore_pg(root / PG_NAME, "VERIFY_DATABASE_URL", verify_url, counts, files)
             _report_assembly_links(re.sub(r"^postgres(ql)?(\+\w+)?:", "postgresql+psycopg:", verify_url))
         else:
             limits.append(
-                "the PostgreSQL archive was read but NOT restored: restorability and the data behind keys and constraints are unproven."
+                "the PostgreSQL archive was read but NOT restored: keys, references and counters are consistent, restorability is unproven"
+                f"{f' (not decided by reading: {unproven})' if unproven else ''}."
                 " Set VERIFY_DATABASE_URL to a new empty database for a full check"
             )
     if limits:

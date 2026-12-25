@@ -336,6 +336,12 @@ def expected_schemas() -> dict[str, Schema]:
     return result
 
 
+def generated_columns() -> list[tuple[str, str]]:
+    """(table, column) of every automatic number in the newest release."""
+    latest = expected_schemas()[SCHEMA_STEPS[-1][0]]
+    return [(t, c) for t, items in latest.items() for c, d in items.items() if d.endswith(", generated")]
+
+
 def _is_extra_index(definition: str) -> bool:
     return definition.startswith("INDEX")  # not unique: speeds up queries, rejects nothing
 
