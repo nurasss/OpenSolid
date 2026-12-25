@@ -31,6 +31,28 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE_NAME, PG_NAME, MANIFEST = "opensolid.db", "opensolid.pgdump", "MANIFEST.sha256"
 REQUIRED = ("projects", "artifacts", "revisions")
+# What each migration adds: (table, column or index). Keep in step with backend/alembic/versions.
+SCHEMA_STEPS: tuple[tuple[str, frozenset[tuple[str, str]]], ...] = (
+    ("0001_initial_schema", frozenset()),
+    ("0002_v1_1_contour_data", frozenset({("artifacts", "confirmed_contour_data")})),
+    (
+        "0003_v1_2_schema_upgrade",
+        frozenset({
+            ("artifacts", "snapshot_version"),
+            ("jobs", "max_attempts"),
+            ("jobs", "worker_id"),
+            ("jobs", "lease_until"),
+        }),
+    ),
+    (
+        "0004_conflict_context",
+        frozenset({
+            ("conflict_contexts", "conflict_id"),
+            ("conflict_contexts", "ix_conflict_contexts_org_id"),
+            ("conflict_contexts", "ix_conflict_contexts_author_id"),
+        }),
+    ),
+)
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CHUNK = 1 << 20
 
@@ -40,6 +62,10 @@ AuditRow = tuple[str, str, str, str | None]  # org_id, action, outcome, meta as 
 
 class Damaged(Exception):
     """The backup is corrupt or incomplete (exit 1)."""
+
+
+class WrongSchema(Damaged):
+    """The copy is faithful, but the database itself is between two schema versions (exit 1)."""
 
 
 class NotDone(Exception):
@@ -201,7 +227,8 @@ def backup() -> int:
         finally:
             partial.unlink(missing_ok=True)
     if problem:
-        print(f"Backup INCOMPLETE, latest.tar.gz left unchanged: {archive}\n{problem}", file=sys.stderr)
+        title = "Backup saved in full, but the DATABASE IS NOT READY" if isinstance(problem, WrongSchema) else "Backup INCOMPLETE"
+        print(f"{title}, latest.tar.gz left unchanged: {archive}\n{problem}", file=sys.stderr)
         return 1
     link = out_dir / "latest.tar.gz"
     new_link = out_dir / f".latest.{os.getpid()}"
@@ -332,6 +359,45 @@ def _check_counts(counts: dict[str, int]) -> str:
     return ", ".join(f"{t}={counts[t]}" for t in REQUIRED)
 
 
+def _schema_problem(conn: sqlite3.Connection) -> str | None:
+    """Old upgrades of SQLite were not atomic: an interrupted one left the new columns under the old version."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if leftover := sorted(t for t in tables if t.startswith("_alembic_tmp_")):
+        return f"unfinished table copy {', '.join(leftover)}"
+    every = frozenset().union(*(added for _step, added in SCHEMA_STEPS))
+    present = {
+        (table, name)
+        for table in {t for t, _name in every}
+        for pragma in ("table_info", "index_list")
+        for _seq, name, *_rest in conn.execute(f"PRAGMA {pragma}({table})")
+    } & every
+    # The application creates missing tables (never columns) at start, so a complete new table is fine in any version
+    startup = dict(SCHEMA_STEPS)["0004_conflict_context"]
+    expected = {
+        step: frozenset().union(*(added for _step, added in SCHEMA_STEPS[: i + 1]))
+        for i, (step, _added) in enumerate(SCHEMA_STEPS)
+    }
+
+    versions = [r[0] for r in conn.execute("SELECT version_num FROM alembic_version")] if "alembic_version" in tables else []
+    if not versions:  # created by the application without Alembic: any released schema, but not a mix
+        if any(present in (columns, columns | startup) for columns in expected.values()):
+            return None
+        return "the database has no version and its columns match no release"
+    if len(versions) > 1 or versions[0] not in expected:
+        return f"version {', '.join(map(str, versions))} is unknown to this release"
+    version = versions[0]
+    if present in (expected[version], expected[version] | startup):
+        return None
+    parts = [
+        f"{title} {', '.join(sorted(f'{t}.{n}' for t, n in items))}"
+        for title, items in (
+            ("already has", present - expected[version]), ("lacks", expected[version] - present)
+        )
+        if items
+    ]
+    return f"version is {version}, but the database {' and '.join(parts)}"
+
+
 def _check_sqlite(path: Path, files: Files) -> None:
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
@@ -348,9 +414,13 @@ def _check_sqlite(path: Path, files: Files) -> None:
             }
             summary = _check_counts(counts)
             links = _check_links(conn.execute("SELECT org_id, action, outcome, meta FROM audit_logs"), files)
+            schema = _schema_problem(conn)
     except sqlite3.DatabaseError as exc:
         raise Damaged(f"SQLite database is damaged: {exc}") from exc
     print(f"SQLite content OK: integrity=ok, {summary}, {links}")
+    if schema:
+        # Last, so that the line above still tells the operator that the saved data itself is readable
+        raise WrongSchema(f"Interrupted migration or wrong schema version: {schema}. See docs/OPERATIONS.md, interrupted migration")
 
 
 def _need(tool: str) -> None:

@@ -6,6 +6,7 @@ PostgreSQL cases need an administrator URL of a disposable server in OPS_TEST_PG
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import shutil
 import sqlite3
@@ -27,6 +28,10 @@ from app.services.seed_service import seed_demo_project
 from app.services.storage_service import store_blob
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("backup_tool", ROOT / "ops" / "backup_tool.py")
+assert _spec and _spec.loader
+backup_tool = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(backup_tool)
 PG_ADMIN = os.environ.get("OPS_TEST_PG_URL", "")
 needs_pg = pytest.mark.skipif(
     not PG_ADMIN or not shutil.which("pg_dump"), reason="needs OPS_TEST_PG_URL and postgresql-client"

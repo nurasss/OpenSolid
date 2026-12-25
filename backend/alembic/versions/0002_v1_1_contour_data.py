@@ -17,6 +17,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Before SLD-MIG-ATOMIC an interrupted upgrade could leave the column in SQLite without the new version
+    if not op.get_context().as_sql:
+        columns = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("artifacts")}
+        if "confirmed_contour_data" in columns:
+            return
     with op.batch_alter_table("artifacts") as batch_op:
         batch_op.add_column(sa.Column("confirmed_contour_data", sa.JSON(), nullable=True))
 
