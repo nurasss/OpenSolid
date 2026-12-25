@@ -77,6 +77,8 @@ class TopoRegistry:
     def __init__(self) -> None:
         self._records: dict[str, RefRecord] = {}
         self._shapes: dict[str, Any] = {}
+        # Earlier releases gave these names to more than one face; the others now have the names listed here
+        self.once_shared: dict[str, list[TopoRef]] = {}
 
     def register(self, ref: TopoRef, shape: Any, shape_index: int | None = None) -> None:
         key = ref.canonical

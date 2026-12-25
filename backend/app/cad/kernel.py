@@ -385,6 +385,39 @@ def _semantic_face_key_for_box_normal(
     return f"{p}face"
 
 
+def name_new_faces(faces: dict[int, TopoDS_Face], feature_id: str, used: set[str] | None = None) -> dict[int, TopoRef]:
+    """Names of faces that have none yet: the direction and a number in a repeatable order."""
+    taken = set(used or ())
+    props = {i: face_properties(f) for i, f in faces.items()}
+    order = sorted(
+        faces,
+        key=lambda i: (
+            round(props[i][2][2], 2),
+            round(props[i][3][2], 2),
+            round(props[i][3][0], 2),
+            round(props[i][3][1], 2),
+        ),
+    )
+    names: dict[int, TopoRef] = {}
+    key_counter: dict[str, int] = {}
+    for idx in order:
+        is_planar, _, normal, _, _ = props[idx]
+        base = _semantic_face_key_for_box_normal(normal) if is_planar else "curved"
+        seq = key_counter.get(base, 0)
+        key_counter[base] = seq + 1
+        candidate_key = base if seq == 0 else f"{base}_{seq}"
+        tref = TopoRef(feature_id=feature_id, local_key=candidate_key, entity_type="face")
+        while tref.canonical in taken:
+            seq = key_counter[base]
+            key_counter[base] = seq + 1
+            tref = TopoRef(
+                feature_id=feature_id, local_key=f"{base}_{seq}", entity_type="face"
+            )
+        names[idx] = tref
+        taken.add(tref.canonical)
+    return names
+
+
 def _track_names(
     shape: TopoDS_Shape,
     feature_id: str,
@@ -407,6 +440,9 @@ def _track_names(
 
     assigned_face_keys: dict[int, TopoRef] = {}
     used_canonicals: set[str] = set()
+    divided: list[tuple[TopoRef, list[int]]] = []
+    if prev_registry is not None:
+        new_reg.once_shared = {name: list(others) for name, others in prev_registry.once_shared.items()}
 
     # Step 1: Carry forward existing face keys via OCCT history (IsDeleted / Modified)
     if prev_registry is not None and op is not None:
@@ -450,57 +486,41 @@ def _track_names(
                     matched_indices,
                     key=lambda i: tuple(round(v, 3) for v in face_properties(faces[i])[3]),
                 )
-                cand_refs: list[TopoRef] = []
+                divided.append((rec.ref, sorted_idxs))
                 for part_no, idx in enumerate(sorted_idxs):
-                    child_ref = TopoRef(
+                    assigned_face_keys[idx] = TopoRef(
                         feature_id=feature_id,
                         local_key=f"{rec.ref.local_key}_split_{part_no}",
                         entity_type="face",
                     )
-                    assigned_face_keys[idx] = child_ref
-                    used_canonicals.add(child_ref.canonical)
-                    cand_refs.append(child_ref)
-                new_reg.mark_split(
-                    rec.ref,
-                    cand_refs,
-                    (
-                        f"Support face '{rec.ref.canonical}' was split into "
-                        f"{len(cand_refs)} faces by feature '{feature_id}'. "
-                        "Select the target face explicitly to rebind."
-                    ),
-                )
+
+    # Two divided faces with the same local key (base:top and c1:top) claim the same names for their parts
+    claims: dict[TopoRef, list[int]] = {}
+    for idx, ref in assigned_face_keys.items():
+        claims.setdefault(ref, []).append(idx)
+    used_canonicals.update(ref.canonical for ref in claims)
+    for ref, idxs in claims.items():
+        for idx in sorted(idxs)[:-1]:  # the last one has always been found under the shared name and keeps it
+            number = 2
+            while (own := TopoRef(ref.feature_id, f"{ref.local_key}_{number}")).canonical in used_canonicals:
+                number += 1
+            used_canonicals.add(own.canonical)
+            assigned_face_keys[idx] = own
+            new_reg.once_shared.setdefault(ref.canonical, []).append(own)
+    for old_ref, idxs in divided:
+        new_reg.mark_split(
+            old_ref,
+            [assigned_face_keys[idx] for idx in idxs],
+            (
+                f"Support face '{old_ref.canonical}' was split into "
+                f"{len(idxs)} faces by feature '{feature_id}'. "
+                "Select the target face explicitly to rebind."
+            ),
+        )
 
     # Step 2: Assign semantic keys to newly generated faces
-    # Sort unassigned faces deterministically for repeatable local keys
-    unassigned_idxs = [i for i in range(len(faces)) if i not in assigned_face_keys]
-    unassigned_props = {i: face_properties(faces[i]) for i in unassigned_idxs}
-    unassigned_idxs.sort(
-        key=lambda i: (
-            round(unassigned_props[i][2][2], 2),
-            round(unassigned_props[i][3][2], 2),
-            round(unassigned_props[i][3][0], 2),
-            round(unassigned_props[i][3][1], 2),
-        )
-    )
-    key_counter: dict[str, int] = {}
-    for idx in unassigned_idxs:
-        is_planar, _, normal, _, _ = unassigned_props[idx]
-        if is_planar:
-            base = _semantic_face_key_for_box_normal(normal)
-        else:
-            base = "curved"
-        seq = key_counter.get(base, 0)
-        key_counter[base] = seq + 1
-        candidate_key = base if seq == 0 else f"{base}_{seq}"
-        tref = TopoRef(feature_id=feature_id, local_key=candidate_key, entity_type="face")
-        while tref.canonical in used_canonicals:
-            seq = key_counter[base]
-            key_counter[base] = seq + 1
-            tref = TopoRef(
-                feature_id=feature_id, local_key=f"{base}_{seq}", entity_type="face"
-            )
-        assigned_face_keys[idx] = tref
-        used_canonicals.add(tref.canonical)
+    new_faces = {i: f for i, f in enumerate(faces) if i not in assigned_face_keys}
+    assigned_face_keys.update(name_new_faces(new_faces, feature_id, used_canonicals))
 
     for idx, f in enumerate(faces):
         new_reg.register(assigned_face_keys[idx], f, shape_index=idx)
