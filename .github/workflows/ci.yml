@@ -58,7 +58,7 @@ jobs:
 
       - name: Backup / restore drill, SBOM, sign & verify
         run: |
-          bash ops/backup.sh
+          OPENSOLID_BACKUP_SEED_DEMO=1 bash ops/backup.sh
           bash ops/restore_verify.sh
           .venv/bin/python scripts/generate_sbom.py
           .venv/bin/python scripts/sign_release.py

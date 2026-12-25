@@ -22,7 +22,7 @@ echo "=== [5/9] Rust local_store tests & Tauri v2 desktop release binary ==="
 (cd src-tauri && cargo test --lib --quiet && cargo build --release --quiet)
 
 echo "=== [6/9] OPS-12 backup & independent restore drill ==="
-bash ops/backup.sh
+OPENSOLID_BACKUP_SEED_DEMO=1 bash ops/backup.sh
 bash ops/restore_verify.sh
 
 echo "=== [7/9] PERF-01/02/03 honest benchmarks (real HTTP ack + uncached + incremental) ==="

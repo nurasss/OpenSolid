@@ -73,19 +73,53 @@ Revisions: `0001_initial_schema` -> `0002_v1_1_contour_data` -> `0003_v1_2_schem
 ## Targets (`OPS-12`)
 - **RPO**: ≤ 15 minutes (continuous WAL archiving + frequent snapshots).
 - **RTO**: ≤ 4 hours on pilot projects up to 100 GB.
-- **Monthly Drill**: Restore backup archive to an isolated environment without cache using `ops/restore_verify.sh`.
+- **Monthly Drill**: Restore backup archive to an isolated environment without cache using `ops/restore_verify.sh`. Only exit code `0` counts as a successful drill.
 
 ## Backup & Restore Commands
 ```bash
 bash ops/backup.sh
-bash ops/restore_verify.sh ops/backups/latest.tar.gz
+bash ops/restore_verify.sh          # latest.tar.gz, or pass an archive path
 
-# Optional live PostgreSQL restore replay:
-VERIFY_DATABASE_URL=postgresql://user:pass@host:5432/opensolid_verify \
-  bash ops/restore_verify.sh ops/backups/latest.tar.gz
+# Полная проверка копии PostgreSQL: каждый раз новая пустая временная база
+createdb opensolid_verify_1
+VERIFY_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/opensolid_verify_1 bash ops/restore_verify.sh
+dropdb opensolid_verify_1
 ```
-- SQLite archives undergo `PRAGMA integrity_check` and row-count validation.
-- PostgreSQL archives (`opensolid.pgdump`) undergo `pg_restore --list` structure validation and full replay when `VERIFY_DATABASE_URL` is configured.
+
+### Создание копии (`ops/backup.sh`)
+| Переменная | Значение |
+|---|---|
+| `DATABASE_URL` | Та же, что у приложения. `sqlite:///путь` копирует именно этот файл (относительный путь считается от текущего каталога), `postgresql://` и `postgresql+psycopg://` вызывают `pg_dump`. Без неё берётся `$OPENSOLID_DATA_DIR/opensolid.db`. |
+| `OPENSOLID_DATA_DIR` | Каталог данных приложения, из него берутся вложения `blobs/`. Для Docker Compose это том `opensolid_data`: он должен быть доступен там, где запускается скрипт. |
+| `BACKUP_DIR` | Куда писать, по умолчанию `ops/backups`. Можно относительный путь и путь с пробелами. |
+| `PYTHON` | Интерпретатор. Без неё используется `.venv/bin/python`, затем `python3`. Нужен Python 3.12+. Для PostgreSQL нужны `pg_dump` и `pg_restore` не старше сервера. |
+
+Скрипт печатает строку `Source:`, проверьте по ней источник. Отсутствующая база — ошибка: демобаза вместо неё создаётся только при `OPENSOLID_BACKUP_SEED_DEMO=1` (для CI).
+
+Код `0`: копия создана и её содержимое проверено. Код `1`: архив записан, но неполон или повреждён уже источник (например, нет вложения из базы), `latest.tar.gz` не переключён. Код `2`: копия не создана.
+
+Копируйте за пределы хоста архив **вместе с файлом `.sha256`**. Проверка вручную: `cd <каталог> && sha256sum -c <архив>.sha256`.
+
+### Проверка копии (`ops/restore_verify.sh`)
+| Код | Итог | Значение |
+|---|---|---|
+| `0` | `PASSED` | SQLite: копия распакована и проверена. PostgreSQL: дамп восстановлен в пустую базу и сверен. |
+| `1` | `FAILED` | Копия повреждена или неполна. |
+| `2` | `NOT DONE` | Проверка не выполнена: нет архива, интерпретатора, `pg_restore`, доступа к базе, или временная база не пуста. |
+| `3` | `LIMITED` | Повреждений не найдено, но проверено не всё. Успешным восстановлением не считается. Причина в сообщении. |
+
+Проверяются внешний `.sha256`, целостность архива, полное совпадение списка файлов и сумм с `MANIFEST.sha256`, имя каждого вложения с его содержимым, наличие и размер каждого вложения, записанного в `audit_logs`, непустые таблицы. Затем:
+- **SQLite**: `integrity_check` и `foreign_key_check`.
+- **PostgreSQL без `VERIFY_DATABASE_URL`**: `pg_restore` читает весь дамп со сверкой сумм блоков данных, но в базу ничего не загружает. Восстановимость, ключи и индексы не доказаны, итог `LIMITED`.
+- **PostgreSQL с `VERIFY_DATABASE_URL`**: восстановление одной транзакцией и сверка числа строк всех таблиц. База должна быть пустой: в непустую скрипт не пишет и ничего в ней не удаляет. После проверки удалите её сами. Для этого режима нужен `psycopg`.
+- **Ссылки сборок** (`scripts/check_links.py`, нужен `sqlalchemy`): битая ссылка была в самих данных, поэтому она показывается, но копию повреждённой не делает.
+
+**Прежние копии** (v1.0 и новее) проверяются без переделки. Копия без соседнего `.sha256` получает `LIMITED`.
+
+**Чего проверка не доказывает:**
+- Оглавление дампа PostgreSQL (схема) не имеет собственных контрольных сумм, его изменение надёжно выдаёт только исходный `.sha256`. Если подменить архив вместе с `.sha256`, часть таких изменений не обнаружится. Храните `.sha256` отдельно от архива.
+- Вложения без ссылки в базе (например, после очистки аудита) учитываются только суммами: скрипт выводит их число.
+- База копируется раньше вложений, поэтому новые экспорты во время копирования не дают битых ссылок. Перед миграцией сервер и воркер всё равно остановите.
 
 ## Release Signing & Verification (`CI-01`)
 Private signing keys MUST stay outside the repository:
