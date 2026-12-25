@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.cad.assembly_solver import Mate, Occurrence, RigidTransform, solve_assembly
+from app.cad.assembly_solver import Occurrence, RigidTransform, solve_assembly
 from app.cad.bom_engine import compute_bom
 from app.cad.clash_detector import detect_clashes
 from app.cad.exchange_io import (
@@ -32,11 +32,20 @@ from app.cad.exchange_io import (
     extract_face_loops,
     import_step_and_validate,
 )
-from app.cad.confirmed_face import RECONFIRM, ContourNotCurrentError, find_confirmed_face, parse_face_ref
+from app.cad.confirmed_face import (
+    RECONFIRM,
+    ContourNotCurrentError,
+    InvalidFaceRefError,
+    face_ref_from_json,
+    find_confirmed_face,
+    parse_face_ref,
+)
 from app.cad.kernel import BodyResult, KernelError, tessellate_body
+from app.cad.mate_refs import MateRefError, PartFaces, with_evidence
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
+    RebuildReport,
     rebind_feature_reference,
     rebuild_part,
 )
@@ -103,6 +112,7 @@ from app.services.revision_service import (
     transition_revision_status,
     unpublish_artifact,
 )
+from app.services.mate_service import MateResolver, has_face_mates, invalid_mate
 from app.services.seed_service import seed_demo_project
 from app.services.storage_service import (
     export_project_package,
@@ -406,6 +416,23 @@ def _recheck_immutable_after_claim(db: Session, principal: Principal, art: Artif
     except ProblemError:
         db.rollback()
         raise
+
+
+def _shown_metrics(art: Artifact, rev: int, features: list[dict[str, Any]], body: BodyResult) -> dict[str, Any]:
+    """Metrics for an answer: each face reference carries the evidence that a mate needs. It is never stored here."""
+    return with_evidence(body.to_metrics_dict(), PartFaces(art.artifact_id, rev, [Feature.from_dict(f) for f in features], body))
+
+
+def _mate_resolver(db: Session, principal: Principal, assembly: Artifact) -> MateResolver:
+    loaded: dict[tuple[str, int], tuple[Artifact, Revision, RebuildReport]] = {}
+
+    def load(part_id: str, rev: int) -> tuple[Artifact, Revision, RebuildReport]:
+        if (part_id, rev) not in loaded:
+            art, row = _load_part_revision_or_404(db, principal, part_id, rev)
+            loaded[part_id, rev] = art, row, _rebuild_from_snapshot(part_id, row.snapshot, rev=rev, version=snapshot_version_of(art))
+        return loaded[part_id, rev]
+
+    return MateResolver(db, principal, assembly, load)
 
 
 def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[str, Any]:
@@ -743,11 +770,15 @@ def get_artifact(
         data["rebuild"] = rep.to_dict()
         if rep.body is not None:
             data["mesh"] = tessellate_body(rep.body)
-            data["metrics"] = rep.body.to_metrics_dict()
+            data["metrics"] = (
+                _shown_metrics(art, rev_row.rev, rev_row.snapshot["features"], rep.body) if rep.ok else rep.body.to_metrics_dict()
+            )
             try:  # only shown: reading an artifact writes nothing
                 _confirmed_face(art, rev_row, rep.body)
             except KernelError as exc:
                 data["isStale"], data["staleReason"] = True, str(exc)
+    if art.kind == "assembly" and has_face_mates(rev_row.snapshot):
+        data["mateIssues"] = _mate_resolver(db, principal, art).issues(rev_row.snapshot)
     return data
 
 
@@ -815,6 +846,8 @@ def create_revision(
     ):
         raise _edit_conflict_problem(db, principal, artifact_id, expected_rev, expected_ver, payload)
     observed_rev, observed_ver = art.current_rev, snapshot_version_of(art)
+    if art.kind == "assembly" and isinstance(payload.get("snapshot"), dict) and has_face_mates(payload["snapshot"]):
+        payload = {**payload, "snapshot": _mate_resolver(db, principal, art).with_evidence(payload["snapshot"])}
 
     # Async queue mode (202 Accepted) — persist FULL command payload & conditions for worker!
     if prefer and "respond-async" in prefer.lower():
@@ -1027,8 +1060,10 @@ def api_rebuild_part(
                 art.confirmed_contour_hash = None
                 art.confirmed_contour_face_ref = None
                 art.confirmed_contour_data = None
-            rev_row.metrics = resp["metrics"]
+            rev_row.metrics = metrics
             rev_row.geometry_hash = new_hash
+            if rep.ok:
+                resp["metrics"] = _shown_metrics(art, rev_row.rev, snap_preview["features"], rep.body)
         elif rep.release_blocked or art.confirmed_contour_hash:
             art.is_stale = True
             art.stale_reason = (
@@ -1091,7 +1126,7 @@ def api_rebind_part(
             art.confirmed_contour_data = None
         rev_row.metrics = metrics
         rev_row.geometry_hash = ghash
-        out["metrics"] = metrics
+        out["metrics"] = _shown_metrics(art, rev_row.rev, snap["features"], rep.body) if rep.ok else metrics
         out["mesh"] = tessellate_body(rep.body)
         out["geometryHash"] = ghash
     log_audit(
@@ -1466,6 +1501,11 @@ def api_update_occurrence(
         if k in payload:
             found[k] = payload[k]
     snap["occurrences"] = occs
+    if "partRev" in payload and has_face_mates(snap):
+        resolver = _mate_resolver(db, principal, art)
+        if issues := resolver.issues(snap, occ_id):
+            raise resolver.refuse(issues)
+        snap = resolver.with_evidence(snap)
     _claim_or_409(db, principal, art)
     _recheck_immutable_after_claim(db, principal, art, rev_row, "update_occurrence")
     rev_row.snapshot = snap
@@ -1481,31 +1521,32 @@ def api_solve_assembly(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    occs = [
-        Occurrence(
-            occurrence_id=o["occurrenceId"],
-            part_id=o["partId"],
-            part_rev=int(o["partRev"]),
-            article=o["article"],
-            material_code=o.get("materialCode", "STEEL_S235"),
-            visible=bool(o.get("visible", True)),
-            grounded=bool(o.get("grounded", False)),
-            transform=RigidTransform.from_dict(o.get("transform")),
-        )
-        for o in payload.get("occurrences", [])
-    ]
-    mates = [
-        Mate(
-            mate_id=m["mateId"],
-            kind=m["kind"],
-            occ_a=m["occA"],
-            ref_a=m["refA"],
-            occ_b=m["occB"],
-            ref_b=m["refB"],
-            parameters=m.get("parameters", {}),
-        )
-        for m in payload.get("mates", [])
-    ]
+    snapshot = {k: payload.get(k) or [] for k in ("occurrences", "mates")}
+    try:
+        occs = [
+            Occurrence(
+                occurrence_id=str(o["occurrenceId"]),
+                part_id=o["partId"],
+                part_rev=int(o["partRev"]),
+                article=o["article"],
+                material_code=o.get("materialCode", "STEEL_S235"),
+                visible=bool(o.get("visible", True)),
+                grounded=bool(o.get("grounded", False)),
+                transform=RigidTransform.from_dict(o.get("transform")),
+            )
+            for o in snapshot["occurrences"]
+        ]
+        tolerance = float(payload.get("toleranceMm", 0.01))
+        if not all(np.isfinite(list(o.transform.to_dict().values())).all() for o in occs) or not np.isfinite(tolerance):
+            raise ValueError("positions and tolerance are finite numbers")
+        if len({o.occurrence_id for o in occs}) != len(occs):
+            raise ValueError("occurrenceId is not unique")
+        if not isinstance(snapshot["mates"], list):
+            raise TypeError("mates is a list")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise invalid_mate(principal, f"{type(exc).__name__}: {exc}") from exc
+    # Every face is proven before anything is solved
+    mates = _mate_resolver(db, principal, art).solver_mates(snapshot)
     # Load bodies strictly keyed by (partId, partRev) — NEVER substitute latest revision or dummy box!
     bodies_by_rev: dict[str, Any] = {}
     for o in occs:
@@ -1534,8 +1575,7 @@ def api_solve_assembly(
     solve_res = solve_assembly(occs_solver, mates, bodies_by_rev)
     for o in occs_solver:
         o.transform = solve_res.transforms[o.occurrence_id]
-    clash_res = detect_clashes(occs_solver, bodies_by_rev, tolerance_mm=float(payload.get("toleranceMm", 0.01)))
-    _ = art
+    clash_res = detect_clashes(occs_solver, bodies_by_rev, tolerance_mm=tolerance)
     return {"solve": solve_res.to_dict(), "clashes": clash_res}
 
 

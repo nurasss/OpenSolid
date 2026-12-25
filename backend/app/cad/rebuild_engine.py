@@ -30,6 +30,14 @@ FeatureKind = Literal["extrude", "cut", "revolve", "fillet", "chamfer", "face_sp
 FeatureState = Literal["VALID", "NEEDS_REBIND", "CONFLICT", "ERROR", "STALE", "SUPPRESSED"]
 
 
+def _without_evidence(parameters: dict[str, Any]) -> dict[str, Any]:
+    """A face reference copied from an API answer carries evidence for mates; the recipe of the part needs the name only."""
+    for ref in (parameters.get("targetFaceRef"), parameters.get("supportFaceRef")):
+        if isinstance(ref, dict):
+            ref.pop("evidence", None)
+    return parameters
+
+
 @dataclass
 class Feature:
     feature_id: str
@@ -62,7 +70,7 @@ class Feature:
             kind=data["kind"],
             parent_ids=list(data.get("parentIds", [])),
             sketch_id=data.get("sketchId"),
-            parameters=copy.deepcopy(data.get("parameters", {})),
+            parameters=_without_evidence(copy.deepcopy(data.get("parameters", {}))),
             unit=str(data.get("unit", "mm")),
             result_body_id=data.get("resultBodyId"),
             state=data.get("state", "VALID"),
@@ -156,7 +164,7 @@ def _param_mm(params: dict[str, Any], key: str, unit: str, default: float | None
     return to_mm(float(raw), unit)
 
 
-def _profile_to_mm(profile: dict[str, Any], unit: str) -> dict[str, Any]:
+def profile_to_mm(profile: dict[str, Any], unit: str) -> dict[str, Any]:
     out = copy.deepcopy(profile)
     kind = out.get("kind", "rect")
     if kind == "rect":
@@ -246,7 +254,7 @@ def _execute_feature(
         if feat.kind == "extrude":
             if profile_raw is None:
                 raise KernelError(f"Extrude '{feat.feature_id}' requires a profile.")
-            prof = _profile_to_mm(profile_raw, unit)
+            prof = profile_to_mm(profile_raw, unit)
             dist = _param_mm(p, "distance", unit, default=_param_mm(p, "height", unit, 10.0))
             origin = tuple(float(v) for v in p.get("planeOrigin", [0.0, 0.0, 0.0]))
             normal = tuple(float(v) for v in p.get("planeNormal", [0.0, 0.0, 1.0]))
@@ -279,7 +287,7 @@ def _execute_feature(
                 raise KernelError(f"Cut '{feat.feature_id}' requires a parent body.")
             if profile_raw is None:
                 raise KernelError(f"Cut '{feat.feature_id}' requires a profile.")
-            prof = _profile_to_mm(profile_raw, unit)
+            prof = profile_to_mm(profile_raw, unit)
             through_all = bool(p.get("throughAll", True))
             depth = None if through_all else _param_mm(p, "depth", unit, 10.0)
             body = op_cut(
@@ -296,7 +304,7 @@ def _execute_feature(
         if feat.kind == "revolve":
             if profile_raw is None:
                 raise KernelError(f"Revolve '{feat.feature_id}' requires a profile.")
-            prof = _profile_to_mm(profile_raw, unit)
+            prof = profile_to_mm(profile_raw, unit)
             angle_deg = float(p.get("angleDeg", 360.0))
             axis_origin = tuple(float(v) for v in p.get("axisOrigin", [0.0, 0.0, 0.0]))
             axis_dir = tuple(float(v) for v in p.get("axisDir", [0.0, 0.0, 1.0]))

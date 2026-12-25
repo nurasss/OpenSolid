@@ -21,6 +21,27 @@ class ContourNotCurrentError(KernelError):
     """The confirmed face cannot be identified with certainty. The message is meant for the user."""
 
 
+class InvalidFaceRefError(KernelError):
+    """The request does not name a face at all."""
+
+
+def face_ref_from_json(value: Any) -> TopoRef:
+    """The face named by a JSON object of a request."""
+    if not isinstance(value, dict) or not all(isinstance(value.get(k), str) and value[k] for k in ("featureId", "localKey")):
+        raise InvalidFaceRefError("faceRef is an object with text in featureId and localKey.")
+    entity = value.get("entityType", "face")
+    if entity not in ("face", "edge"):
+        raise InvalidFaceRefError("entityType of faceRef is 'face'.")
+    ref = TopoRef(feature_id=value["featureId"], local_key=value["localKey"], entity_type=entity)
+    try:
+        ref.canonical.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise InvalidFaceRefError("faceRef holds text that is not valid Unicode.") from exc
+    if value.get("canonical", ref.canonical) != ref.canonical:
+        raise InvalidFaceRefError("canonical of faceRef does not match featureId, entityType and localKey.")
+    return ref
+
+
 def parse_face_ref(canonical: str) -> TopoRef:
     parts = canonical.split(":", 2)
     if len(parts) != 3 or parts[1] != "face" or not parts[0] or not parts[2]:

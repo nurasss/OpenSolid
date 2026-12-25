@@ -5,13 +5,12 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from app.cad.kernel import BodyResult
-from app.cad.topo_naming import TopoRef
 
 MATE_TOL = 1e-4
 
@@ -23,6 +22,8 @@ MateKind = Literal[
     "distance",
     "limit_translation",
 ]
+MATE_KINDS: tuple[str, ...] = get_args(MateKind)
+NAMED_AXES = ("axis_x", "axis_z")
 
 
 @dataclass
@@ -104,7 +105,7 @@ class Mate:
     mate_id: str
     kind: MateKind
     occ_a: str
-    ref_a: dict[str, Any]  # Either {"axis":[0,0,1],"point":[0,0,0]} or TopoRef dict
+    ref_a: dict[str, Any]  # {"axis":[0,0,1],"point":[0,0,0]} or a named axis; faces are proven before (mate_refs)
     occ_b: str
     ref_b: dict[str, Any]
     parameters: dict[str, float] = field(default_factory=dict)
@@ -144,22 +145,17 @@ class AssemblySolveResult:
 def _resolve_local_frame(
     ref: dict[str, Any], body: BodyResult | None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Resolve local (point, unit_dir) from either explicit datum dict or TopoRef dict."""
+    """Local (point, unit_dir) of an explicit datum or of a named axis of the part box.
+
+    A face name is not accepted here: it has to be proven first and arrives as a datum (app.cad.mate_refs).
+    """
     if "point" in ref and ("normal" in ref or "axis" in ref):
         pt = np.array(ref["point"], dtype=float)
         d = np.array(ref.get("normal") or ref.get("axis"), dtype=float)
         n = np.linalg.norm(d) or 1.0
         return pt, d / n
 
-    if body is not None and "featureId" in ref and "localKey" in ref:
-        tref = TopoRef.from_dict(ref)
-        for fs in body.face_summaries:
-            if fs.topo_ref.canonical == tref.canonical:
-                pt = np.array(fs.centroid, dtype=float)
-                d = np.array(fs.normal, dtype=float)
-                n = np.linalg.norm(d) or 1.0
-                return pt, d / n
-        # Fallback check for named axis references
+    if body is not None and ref.get("localKey") in NAMED_AXES:
         if ref.get("localKey") == "axis_z":
             c = body.bbox.centroid
             return np.array([c[0], c[1], body.bbox.zmin], dtype=float), np.array([0.0, 0.0, 1.0])
