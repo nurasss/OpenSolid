@@ -83,6 +83,16 @@ def test_split_and_deleted_faces_are_remembered_through_later_features() -> None
             find_confirmed_face(old, "f_base:face:top", None, old.to_metrics_dict())
 
 
+@pytest.mark.parametrize("features", [HOLES, POCKETS, SPLIT, FIVE])
+def test_loops_enclose_the_area_of_the_face(features: list[dict[str, Any]]) -> None:
+    body = _rebuild(features)
+    for face in body.face_summaries:
+        loops = extract_face_loops(body, face.topo_ref)
+        areas = [abs(sum(a["x"] * b["y"] - b["x"] * a["y"] for a, b in zip(p, p[1:] + p[:1], strict=True))) / 2 for p in (loops["outerLoop"], *loops["innerLoops"])]
+        assert areas[0] - sum(areas[1:]) == pytest.approx(face.area_mm2, abs=0.01), face.topo_ref.canonical
+        assert loops["loopCount"] == loops["rawWireCount"]
+
+
 # ---------------- Identity of the confirmed face ----------------
 def test_name_is_accepted_only_with_equal_measurements() -> None:
     body = _rebuild(POCKETS)
@@ -149,6 +159,7 @@ def _areas(dxf: bytes) -> tuple[list[float], list[float]]:
 @pytest.mark.parametrize(("features", "face", "areas"), [
     (HOLES, "f_base:face:top", ([5000.0], [100.0, 100.0])),
     (POCKETS, "f_cut_2:face:top", ([600.0], [])),
+    (SPLIT, "f_cut_1:face:top_split_1", ([2500.0], [100.0])),  # edges of both directions in one loop
 ])
 def test_v10_confirmation_is_exported_after_upgrade(client_ctx: tuple[TestClient, Path], features: list[dict[str, Any]], face: str, areas: Any) -> None:
     client, _tmp = client_ctx

@@ -22,7 +22,7 @@ from OCP.STEPControl import (
     STEPControl_Writer,
 )
 from OCP.StlAPI import StlAPI_Writer
-from OCP.TopAbs import TopAbs_SOLID, TopAbs_WIRE
+from OCP.TopAbs import TopAbs_REVERSED, TopAbs_SOLID, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Shape
 
@@ -165,6 +165,8 @@ def _wire_to_2d_loop(
         if not BRep_Tool.Degenerated_s(edge):
             curve = BRepAdaptor_Curve(edge)
             u0, u1 = curve.FirstParameter(), curve.LastParameter()
+            if edge.Orientation() == TopAbs_REVERSED:  # the wire passes this edge from its end
+                u0, u1 = u1, u0
             steps = 24 if curve.GetType() == GeomAbs_Circle else (1 if curve.GetType() == 0 else 16)
             for s in range(steps):
                 u = u0 + (u1 - u0) * (s / steps)
