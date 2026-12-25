@@ -36,7 +36,8 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ops"))
-from pg_data_check import PgData, Unreadable, read_structure  # noqa: E402
+from pg_data_check import PgData, read_structure  # noqa: E402
+from pg_script import Copy, Reader, Statement, Table, Unreadable, one_line, read_script, shown_table  # noqa: E402
 from schema_check import PgSchema, Schema, additions, read_sqlite, schema_problem  # noqa: E402
 
 SQLITE_NAME, PG_NAME, MANIFEST = "opensolid.db", "opensolid.pgdump", "MANIFEST.sha256"
@@ -76,6 +77,7 @@ SQLITE_DAMAGED = {None, 1, 11, 20, 26}  # Python cannot decode a text, ERROR, CO
 
 Files = dict[str, tuple[str, int]]  # path inside the archive -> (sha256, size)
 AuditRow = tuple[str, str, str, str | None]  # org_id, action, outcome, meta as JSON text
+Counts = dict[Table, int]  # rows of every table of a PostgreSQL archive
 
 
 class Damaged(Exception):
@@ -105,14 +107,14 @@ class Unconfirmed(NotDone):
 
 
 def note(message: str) -> None:
-    print(f"Note: {message}")
+    print(f"Note: {one_line(message)}")
 
 
 def _damaged(title: str, items: Iterable[str], error: type[Damaged] = Damaged) -> None:
     items = sorted(items)
     if items:
         more = f" (+{len(items) - 10} more)" if len(items) > 10 else ""
-        raise error(f"{title}: {', '.join(items[:10])}{more}")
+        raise error(one_line(f"{title}: {', '.join(items[:10])}{more}"))
 
 
 def _hint(message: str) -> str:
@@ -580,7 +582,7 @@ def _check_counts(counts: dict[str, int]) -> str:
 def _check_schema(schema: Schema, versions: list[str], behaviour: list[str]) -> None:
     """Called last, so that the operator already knows whether the saved data itself is readable."""
     if problem := schema_problem(schema, versions):
-        raise NotReady(f"Interrupted migration or wrong schema version: {problem}. See docs/OPERATIONS.md, interrupted migration")
+        raise NotReady(one_line(f"Interrupted migration or wrong schema version: {problem}. See docs/OPERATIONS.md, interrupted migration"))
     if other := [*additions(schema), *behaviour]:
         more = f" (+{len(other) - 10} more)" if len(other) > 10 else ""
         note(f"objects that no OpenSolid migration creates, their effect is not checked: {', '.join(other[:10])}{more}")
@@ -630,35 +632,31 @@ def _copy_field(raw: bytes) -> str | None:
 
 
 def _scan_pgdump(
-    lines: Iterable[bytes], counts: dict[str, int], schema: PgSchema, data: PgData, versions: list[str]
+    lines: Iterable[bytes], counts: Counts, schema: PgSchema, data: PgData, versions: list[str]
 ) -> Iterator[AuditRow]:
     """Read the SQL script produced by pg_restore: structure, version, rows of every table; yield audit_logs."""
-    table, columns, utf8 = None, [], False
-    for line in lines:
-        utf8 = utf8 or line == b"SET client_encoding = 'UTF8';\n"
-        if utf8:
-            line.decode()  # damaged schema text is often not valid UTF-8
-        if table is None:
-            if m := re.fullmatch(rb"COPY (.+?) \((.*)\) FROM stdin;\n", line):
-                table = m[1].decode()
-                columns = [c.strip().strip(b'"') for c in m[2].split(b",")]
-                counts[table] = 0
-                data.copy(table, m[2].decode())
-            else:
-                schema.feed(line)
-                data.other(line)
-        elif line == b"\\.\n":
-            table = None
+    table: Table = ("", "")
+    columns: list[str] = []
+    for item in read_script(lines):
+        if isinstance(item, Copy):
+            table, columns = item.target()
+            if table in counts:
+                raise Unreadable("the rows of one table are listed twice")
+            counts[table] = 0
+            data.copy(table, columns)
+        elif isinstance(item, Statement):
+            schema.feed(item)
+            data.other(item)
         else:
             counts[table] += 1
-            data.row(line)
-            if table == "public.audit_logs":
-                row = dict(zip(columns, line.rstrip(b"\n").split(b"\t"), strict=True))
+            data.row(item)
+            if table == ("public", "audit_logs"):
+                row = dict(zip(columns, item.rstrip(b"\n").split(b"\t"), strict=True))
                 # A missing column is reported by the schema check
-                org, action, outcome, meta = (_copy_field(row.get(c.encode(), rb"\N")) for c in AUDIT_COLUMNS)
+                org, action, outcome, meta = (_copy_field(row.get(c, rb"\N")) for c in AUDIT_COLUMNS)
                 yield org or "", action or "", outcome or "", meta
-            elif table == "public.alembic_version":
-                versions.append(_copy_field(line.rstrip(b"\n")) or "")
+            elif table == ("public", "alembic_version"):
+                versions.append(_copy_field(item.rstrip(b"\n")) or "")
 
 
 def _read_pgdump[T](path: Path, options: list[str], use: Callable[[IO[bytes]], T]) -> T:
@@ -689,10 +687,10 @@ def _read_pgdump[T](path: Path, options: list[str], use: Callable[[IO[bytes]], T
     return result
 
 
-def _check_pgdump(path: Path, files: Files) -> tuple[dict[str, int], str]:
+def _check_pgdump(path: Path, files: Files) -> tuple[Counts, str]:
     """Decompress and read every row (each data block has a checksum). Unlike `pg_restore --list` this sees damage outside the table of contents."""
     _need("pg_restore")
-    counts: dict[str, int] = {}
+    counts: Counts = {}
     reader = PgSchema()
     versions: list[str] = []
     # Constraints follow the rows in the text, so the structure is read first
@@ -701,12 +699,12 @@ def _check_pgdump(path: Path, files: Files) -> tuple[dict[str, int], str]:
         rows = _read_pgdump(
             path, ["--clean", "--if-exists"], lambda text: list(_scan_pgdump(text, counts, reader, data, versions))
         )
-        summary = _check_counts({t.removeprefix("public."): n for t, n in counts.items()})
-        schema = reader.read()
+        summary = _check_counts({name: n for (space, name), n in counts.items() if space == "public"})
+        schema = reader.schema
         if not schema.get("audit_logs", {}).keys() >= set(AUDIT_COLUMNS):
-            _check_schema(schema, versions, reader.behaviour())  # explains more than the link check below
+            _check_schema(schema, versions, reader.behaviour)  # explains more than the link check below
         print(f"PostgreSQL archive content OK (read in full, not restored): {summary}, {_check_links(rows, files)}")
-        _check_schema(schema, versions, reader.behaviour())
+        _check_schema(schema, versions, reader.behaviour)
         problems, notes = data.counter_problems()
         hint = "See docs/OPERATIONS.md, unusable PostgreSQL copy"
         also = f". Also counters: {', '.join(problems)}" if problems else ""
@@ -717,7 +715,7 @@ def _check_pgdump(path: Path, files: Files) -> tuple[dict[str, int], str]:
         return counts, ", ".join(sorted(data.unproven)[:10])
 
 
-def check_content(root: Path, files: Files) -> tuple[dict[str, int], str]:
+def check_content(root: Path, files: Files) -> tuple[Counts, str]:
     """Checks that need no database server. For PostgreSQL returns row counts and what only a restore can prove."""
     _check_blobs(files)
     present = [n for n in (SQLITE_NAME, PG_NAME) if n in files]
@@ -736,7 +734,8 @@ def _pg_connect(target: tuple[str, dict[str, str]]) -> Any:
     except ImportError as exc:
         raise NotDone(f"psycopg is required for a live restore ({exc}). Use the project .venv or set PYTHON") from exc
     return psycopg.connect(
-        target[0], password=target[1].get("PGPASSWORD"), connect_timeout=10, autocommit=True, application_name="opensolid-backup"
+        target[0], password=target[1].get("PGPASSWORD"), connect_timeout=10, autocommit=True, application_name="opensolid-backup",
+        client_encoding="UTF8",  # names are compared with the names in the archive
     )
 
 
@@ -764,7 +763,7 @@ LITTER = (
 )
 
 
-def _restore_pg(dump: Path, variable: str, url: str, counts: dict[str, int], files: Files, origin: str = "") -> None:
+def _restore_pg(dump: Path, variable: str, url: str, counts: Counts, files: Files, origin: str = "") -> None:
     """Restore into an empty database that is not `origin`. Damaged only if the archive itself is certainly the cause."""
     target = pg_target(url)
     if not target:
@@ -817,16 +816,46 @@ def _restore_pg(dump: Path, variable: str, url: str, counts: dict[str, int], fil
                 f"PostgreSQL refuses {name} with error {state}, twice. Repair this object in the database, see docs/OPERATIONS.md"
             )
         try:
-            restored = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in counts}
+            restored = _count_restored(conn, variable, counts)
             rows = conn.execute("SELECT org_id, action, outcome, meta::text FROM public.audit_logs").fetchall()
+        except Unconfirmed:
+            raise
         except Exception as exc:
             raise Unconfirmed(f"the restored database in {variable} could not be read: {_explain(exc)}") from exc
     _damaged(
         "Restored row counts differ from the archive",
-        (f"{t}: {restored[t]} instead of {n}" for t, n in counts.items() if restored[t] != n),
+        (f"{shown_table(t)}: {restored[t]} instead of {n}" for t, n in counts.items() if restored[t] != n),
     )
     links = _check_links(rows, files)
     print(f"PostgreSQL live restore OK: tables={len(counts)}, rows={sum(restored.values())}, {links}")
+
+
+# Every ordinary table that holds rows, with the tables of extensions marked: pg_dump copies only some of those
+RESTORED = (
+    "SELECT n.nspname, c.relname, EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')"
+    " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+    " WHERE c.relkind = 'r' AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
+)
+
+
+def _count_restored(conn: Any, variable: str, counts: Counts) -> Counts:
+    """Rows of every restored table. The names come from the catalog of the restored database and never from the archive;
+    the list in the archive must be the same, otherwise something was read wrongly and nothing is confirmed."""
+    from psycopg import sql
+
+    conn.execute("SET default_transaction_read_only = on")
+    conn.execute("SET row_security = off")  # an error instead of hidden rows
+    found = {(space, name): extension for space, name, extension in conn.execute(RESTORED).fetchall()}
+    lost = counts.keys() - found.keys()
+    more = {t for t, extension in found.items() if not extension} - counts.keys()
+    if lost or more:
+        raise Unconfirmed(
+            f"the tables restored in {variable} are not the tables read from the archive:"
+            f" {len(lost)} not restored, {len(more)} not expected"
+        )
+    # ONLY: the rows of child tables are counted in their own tables, as in the archive
+    query = sql.SQL("SELECT count(*) FROM ONLY {}")
+    return {t: conn.execute(query.format(sql.Identifier(*t))).fetchone()[0] for t in counts}
 
 
 def _replay_error(dump: Path, options: list[str], target: tuple[str, dict[str, str]]) -> tuple[str, int]:
@@ -859,17 +888,17 @@ def _script(dump: Path) -> list[str]:
 def _dump_entry(dump: Path, options: list[str], failed: int) -> tuple[int, str]:
     """(major version of the source server, kind and name of the object at this line). The name comes from the table of
     contents by the number of the entry, so a text that looks like an entry cannot get into the message."""
-    entry = b""
+    reader = Reader()  # a row or a comment on an object may contain a line that looks like the number of an entry
     with subprocess.Popen([*_script(dump), *options], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as text:
         assert text.stdout
         for _number, line in zip(range(failed), text.stdout, strict=False):
-            if m := re.match(rb"-- TOC entry (\d+) \(class ", line):
-                entry = m[1]
+            for _item in reader.feed(line):
+                pass
     listing = subprocess.run(["pg_restore", "--list", str(dump)], env={**os.environ, "LC_ALL": "C"}, capture_output=True, check=False)
     contents = listing.stdout.decode(errors="replace")
     made = re.search(r"^;\s+Dumped from database version: (\d+)", contents, re.M)
-    name = re.search(rf"^{entry.decode()}; \d+ \d+ (.+) \S+$", contents, re.M) if entry else None
-    return int(made[1]) if made else 0, name[1] if name else "an object"
+    name = re.search(rf"^{reader.entry}; \d+ \d+ (.+) \S+$", contents, re.M) if reader.entry else None
+    return int(made[1]) if made else 0, one_line(name[1]) if name else "an object"
 
 
 def _report_assembly_links(url: str) -> None:

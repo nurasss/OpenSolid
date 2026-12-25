@@ -261,7 +261,7 @@ def test_missing_columns_are_reported_and_completed_after_stamp(data: Path, tmp_
     ("sql", "message"),
     [
         ("CREATE TABLE _alembic_tmp_jobs (id INTEGER)", "unfinished table copy _alembic_tmp_jobs"),
-        ("UPDATE alembic_version SET version_num = '0099_future'", "0099_future is unknown"),
+        ("UPDATE alembic_version SET version_num = '0099_future'", "version is unknown"),
     ],
 )
 def test_other_unclear_schemas_do_not_pass(data: Path, tmp_path: Path, sql: str, message: str) -> None:

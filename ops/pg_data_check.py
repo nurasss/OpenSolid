@@ -15,25 +15,21 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from schema_check import _HEADER, _ID, _STORAGE, _name, _names, generated_columns
+from pg_script import ID, LITERAL, QNAME, Copy, Statement, Table, Unreadable, read_script, regclass, shown, shown_table
+from schema_check import STORAGE, generated_columns
 
-_QNAME = rf"{_ID}\.{_ID}"
-_COLUMNS = rf"\(({_ID}(?:, {_ID})*)\)"
+_COLUMNS = rf"\(({ID}(?:, {ID})*)\)"
 # Two values of these types are equal exactly when their COPY text is. Not so for numeric, char(n), citext, COLLATE...
 _EXACT = re.compile(
     r"(?:smallint|integer|bigint|boolean|uuid|date|text|character varying(?:\(\d+\))?"
     r"|timestamp(?:\(\d\))? with(?:out)? time zone)(?= DEFAULT | CONSTRAINT | NOT NULL|$)"
 )
 _LIMITS = {"smallint": 2**15 - 1, "integer": 2**31 - 1, "bigint": 2**63 - 1}
-_NEXTVAL = r"nextval\('((?:[^']|'')+)'::regclass\)"
+_NEXTVAL = rf"nextval\(({LITERAL})::regclass\)"
 FEW_LEFT = 1000  # one export or revision takes several numbers of audit_logs
 BATCH = 5000
 
-Key = tuple[str, tuple[str, ...]]  # table, columns
-
-
-class Unreadable(ValueError):
-    """The text is not what pg_dump writes. The message never quotes it."""
+Key = tuple[Table, tuple[str, ...]]  # table, columns
 
 
 @dataclass
@@ -76,19 +72,14 @@ class Sequence:
         return (value, end) if -limit - 1 <= value <= limit else None
 
 
-def _literal(raw: str) -> str:
-    return raw.replace("''", "'")
-
-
 class PgData:
-    """Feed the text of `pg_restore --schema-only`, call plan(), then feed the full text, then ask for problems."""
+    """structure() of `pg_restore --schema-only`, plan(), then the full text through copy(), row(), other(), then the problems."""
 
     def __init__(self) -> None:
         self.unproven: set[str] = set()
-        self._entry: tuple[str, str, list[str]] | None = None
-        self._types: dict[str, dict[str, str]] = {}
-        self._defaults: dict[Key, str] = {}  # column -> text of the sequence name
-        self._sequences: dict[str, Sequence] = {}
+        self._types: dict[Table, dict[str, str]] = {}
+        self._defaults: dict[Key, Table | None] = {}  # column -> sequence
+        self._sequences: dict[Table, Sequence] = {}
         self._unique: dict[Key, str] = {}
         self._links: list[tuple[Key, Key, str]] = []
         self._stores: dict[Key, int] = {}
@@ -102,87 +93,66 @@ class PgData:
         self._db.close()
 
     # ---------------- Structure ----------------
-    def feed_schema(self, raw: bytes) -> None:
-        line = raw.decode("utf-8", "replace")
-        if m := _HEADER.fullmatch(line):
-            self._finish()
-            self._entry = (m[2], m[1], [])
-        elif self._entry:
-            self._entry[2].append(line)
+    def structure(self, s: Statement) -> None:
+        text = s.text
+        if m := re.match(rf"CREATE (?:UNLOGGED )?TABLE ({QNAME}) ", text):
+            self._table(s, s.table(m[1]))
+        elif m := re.fullmatch(rf"CREATE (?:UNLOGGED )?SEQUENCE ({QNAME})(.*)", text):
+            self._sequences[s.table(m[1])] = Sequence.parse(m[2])
+        elif m := re.fullmatch(rf"ALTER SEQUENCE ({QNAME}) OWNED BY ({QNAME})\.({ID})", text):
+            if s.table(m[1]) in self._sequences:
+                self._sequences[s.table(m[1])].owner = (s.table(m[2]), (s.name(m[3]),))
+        elif m := re.fullmatch(
+            rf"ALTER TABLE (?:ONLY )?({QNAME}) ALTER COLUMN ({ID}) ADD GENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY"
+            rf" \( ?SEQUENCE NAME ({QNAME})(.*)\)", text,
+        ):
+            column, sequence = (s.table(m[1]), (s.name(m[2]),)), s.table(m[3])
+            kind = self._types.get(column[0], {}).get(column[1][0], "")
+            self._sequences[sequence] = Sequence.parse(m[4], kind if kind in _LIMITS else "bigint")
+            self._sequences[sequence].owner, self._defaults[column] = column, sequence
+        elif m := re.fullmatch(rf"ALTER TABLE (?:ONLY )?({QNAME}) ALTER COLUMN ({ID}) SET DEFAULT {_NEXTVAL}", text):
+            self._defaults[s.table(m[1]), (s.name(m[2]),)] = regclass(s.literal(m[3]))
+        elif m := re.match(rf"ALTER (?:FOREIGN )?(?:TABLE|DOMAIN) (?:ONLY )?({QNAME}) ADD CONSTRAINT ({ID}) (.*)", text):
+            self._constraint(s, m)
+        elif m := re.match(rf"CREATE UNIQUE INDEX ({ID}) ON (?:ONLY )?({QNAME}) (.*)", text):
+            if k := re.fullmatch(rf"USING btree {_COLUMNS}{STORAGE}", m[3]):
+                self._unique[s.table(m[2]), tuple(s.names(k[1]))] = "UNIQUE"
+            else:
+                self.unproven.add(f"unique index {shown(s.name(m[1]))}")
+        elif m := re.match(rf"ALTER TABLE (?:ONLY )?{QNAME} ATTACH PARTITION ({QNAME}) ", text):
+            self.unproven.add(f"partition {shown_table(s.table(m[1]))}")
+        elif m := re.match(rf"REFRESH MATERIALIZED VIEW ({QNAME})", text):
+            self.unproven.add(f"materialized view {shown_table(s.table(m[1]))}")
 
-    def _finish(self) -> None:
-        if not self._entry:
-            return
-        kind, name, lines = self._entry
-        self._entry, text = None, "".join(lines)
-        if kind == "TABLE":
-            self._table(name, text)
-        elif kind in ("SEQUENCE", "DEFAULT"):
-            self._counter(text)
-        elif kind == "SEQUENCE OWNED BY":
-            if m := re.search(rf"^ALTER SEQUENCE ({_QNAME}) OWNED BY ({_QNAME})\.({_ID});$", text, re.M):
-                if m[1] in self._sequences:
-                    self._sequences[m[1]].owner = (m[2], (_name(m[3]),))
-        elif kind in ("CONSTRAINT", "FK CONSTRAINT", "CHECK CONSTRAINT"):
-            self._constraint(name, text)
-        elif kind == "INDEX":
-            m = re.search(rf"^CREATE UNIQUE INDEX {_ID} ON (?:ONLY )?({_QNAME}) (.*?);$", text, re.S | re.M)
-            if m and (k := re.fullmatch(rf"USING btree {_COLUMNS}{_STORAGE}", m[2])):
-                self._unique[m[1], tuple(_names(k[1]))] = "UNIQUE"
-            elif "CREATE UNIQUE INDEX" in text:
-                self.unproven.add(f"unique index {name}")
-        elif kind in ("TABLE ATTACH", "MATERIALIZED VIEW DATA"):
-            self.unproven.add(f"{kind.lower()} {name}")
-
-    def _table(self, name: str, text: str) -> None:
-        m = re.search(rf"^CREATE (?:\w+ )?TABLE ({_QNAME}) \(\n(.*?)^\)(.*?);$", text, re.S | re.M)
-        if not m:
+    def _table(self, s: Statement, table: Table) -> None:
+        body, name = s.body(), shown_table(table)
+        columns = self._types[table] = {}
+        # Partitions, inheritance: a key may cover rows of other tables. OF: a typed table lists no types
+        if not body or " OF " in s.text.split("(")[0] or not re.fullmatch(STORAGE, body[1]):
             self.unproven.add(f"table {name}")
-            return
-        columns = self._types[m[1]] = {}
-        if not re.fullmatch(_STORAGE, m[3]):  # partitions, inheritance: a key may cover rows of other tables
-            self.unproven.add(f"table {name}")
-        for line in m[2].splitlines():
-            line = line.strip().removesuffix(",")
-            if line.startswith("CONSTRAINT "):
+        for item in body[0] if body else []:
+            if item.startswith("CONSTRAINT "):
                 self.unproven.add(f"constraint of {name}")
-            elif c := re.match(rf"({_ID}) (.+)", line):
+            elif c := re.fullmatch(rf"({ID}) (.+)", item):
                 exact = _EXACT.match(c[2])
-                columns[_name(c[1])] = exact[0] if exact else ""
+                columns[s.name(c[1])] = exact[0] if exact else ""
                 if d := re.search(rf" DEFAULT {_NEXTVAL}(?= |$)", c[2]):
-                    self._defaults[m[1], (_name(c[1]),)] = _literal(d[1])
+                    self._defaults[table, (s.name(c[1]),)] = regclass(s.literal(d[1]))
 
-    def _counter(self, text: str) -> None:
-        if m := re.search(rf"^CREATE (?:UNLOGGED )?SEQUENCE ({_QNAME})(.*?);$", text, re.S | re.M):
-            self._sequences[m[1]] = Sequence.parse(m[2])
-        elif m := re.search(
-            rf"^ALTER TABLE (?:ONLY )?({_QNAME}) ALTER COLUMN ({_ID}) ADD GENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY"
-            rf" \(\s*SEQUENCE NAME ({_QNAME})(.*?)\);$", text, re.S | re.M,
+    def _constraint(self, s: Statement, m: re.Match[str]) -> None:
+        table, name, rule = s.table(m[1]), s.name(m[2]), m[3]
+        if k := re.fullmatch(rf"(PRIMARY KEY|UNIQUE) {_COLUMNS}{STORAGE}", rule):
+            self._unique[table, tuple(s.names(k[2]))] = k[1]
+        elif k := re.fullmatch(
+            rf"FOREIGN KEY {_COLUMNS} REFERENCES ({QNAME}) ?{_COLUMNS}(?: ON (?:UPDATE|DELETE) [A-Z ]+?)*"
+            r"(?: DEFERRABLE(?: INITIALLY DEFERRED)?)?", rule,
         ):
-            column = (m[1], (_name(m[2]),))
-            kind = self._types.get(m[1], {}).get(_name(m[2]), "")
-            self._sequences[m[3]] = Sequence.parse(m[4], kind if kind in _LIMITS else "bigint")
-            self._sequences[m[3]].owner, self._defaults[column] = column, m[3]
-        elif m := re.search(
-            rf"^ALTER TABLE (?:ONLY )?({_QNAME}) ALTER COLUMN ({_ID}) SET DEFAULT {_NEXTVAL};$", text, re.M
-        ):
-            self._defaults[m[1], (_name(m[2]),)] = _literal(m[3])
-
-    def _constraint(self, name: str, text: str) -> None:
-        m = re.search(rf"^ALTER TABLE (?:ONLY )?({_QNAME})\s+ADD CONSTRAINT ({_ID}) (.*?);$", text, re.S | re.M)
-        if m and (k := re.fullmatch(rf"(PRIMARY KEY|UNIQUE) {_COLUMNS}{_STORAGE}", m[3])):
-            self._unique[m[1], tuple(_names(k[2]))] = k[1]
-        elif m and (k := re.fullmatch(
-            rf"FOREIGN KEY {_COLUMNS} REFERENCES ({_QNAME}){_COLUMNS}(?: ON (?:UPDATE|DELETE) [A-Z ]+?)*"
-            r"(?: DEFERRABLE(?: INITIALLY DEFERRED)?)?", m[3],
-        )):
-            self._links.append(((m[1], tuple(_names(k[1]))), (k[2], tuple(_names(k[3]))), _name(m[2])))
-        elif not m or not m[3].endswith(("NOT VALID", "NOT ENFORCED")):  # those do not look at stored rows
-            self.unproven.add(f"constraint {name}")
+            self._links.append(((table, tuple(s.names(k[1]))), (s.table(k[2]), tuple(s.names(k[3]))), name))
+        elif not rule.endswith(("NOT VALID", "NOT ENFORCED")):  # those do not look at stored rows
+            self.unproven.add(f"constraint {shown(name)} of {shown_table(table)}")
 
     def plan(self) -> None:
         """The structure is complete: decide which columns to collect."""
-        self._finish()
         keys = {*self._unique, *(k for a, b, _name in self._links for k in (a, b))}
         for table, columns in sorted(keys):
             if all(self._types.get(table, {}).get(c) for c in columns):
@@ -194,10 +164,9 @@ class PgData:
         self._rows = dict.fromkeys(self._stores, 0)
 
     # ---------------- Rows ----------------
-    def copy(self, table: str, columns: str) -> None:
-        """COPY <table> (<columns>) begins."""
+    def copy(self, table: Table, names: list[str]) -> None:
+        """COPY <table> (<names>) begins."""
         self._flush()
-        names = _names(columns)
         self._width = len(names)
         self._active = []
         for key in self._stores:
@@ -229,16 +198,14 @@ class PgData:
         for key, _positions, batch in self._active:
             self._store(key, batch)
 
-    def other(self, raw: bytes) -> None:
-        """A line outside of table data. Only the SEQUENCE SET entry sets a counter, not the text of a function."""
-        line = raw.decode("utf-8", "replace")
-        if m := _HEADER.fullmatch(line):
-            self._entry = (m[2], m[1], [])
-        elif self._entry and self._entry[0] == "SEQUENCE SET" and line.startswith("SELECT "):
-            m = re.fullmatch(r"SELECT pg_catalog\.setval\('((?:[^']|'')+)', (-?\d+), (true|false)\);\n", line)
-            if not m or _literal(m[1]) not in self._sequences:
-                raise Unreadable(f"unreadable value of sequence {self._entry[1]}")
-            sequence = self._sequences[_literal(m[1])]
+    def other(self, s: Statement) -> None:
+        """A statement of the full text. Only a real call of setval sets a counter, not the text of a comment."""
+        if s.text.startswith("SELECT pg_catalog.setval("):
+            m = re.fullmatch(rf"SELECT pg_catalog\.setval\(({LITERAL}), (-?\d+), (true|false)\)", s.text)
+            name = regclass(s.literal(m[1])) if m else None
+            if not m or name not in self._sequences:
+                raise Unreadable("unreadable value of a sequence")
+            sequence = self._sequences[name]
             sequence.last, sequence.called = int(m[2]), m[3] == "true"
 
     # ---------------- Result ----------------
@@ -255,30 +222,30 @@ class PgData:
             if source in self._stores and target in self._stores:
                 a, b = f"k{self._stores[source]}", f"k{self._stores[target]}"
                 if lost := self._count(f"SELECT count(*) FROM {a} WHERE key NOT IN (SELECT key FROM {b})"):
-                    yield f"{_show(source)}: {lost} value(s) absent from {_show(target)}, constraint {name}"
+                    yield f"{_show(source)}: {lost} value(s) absent from {_show(target)}, constraint {shown(name)}"
 
     def counter_problems(self) -> tuple[list[str], list[str]]:
         """(the next write of the application fails or will fail, worth knowing)"""
         self._flush()
         problems, notes = [], []
         for table, column in generated_columns():
-            key = (f"public.{table}", (column,))
+            key = (("public", table), (column,))
             if key[0] not in self._types:
                 continue  # not in this version of the schema
-            where, name = f"{table}.{column}", self._defaults.get(key, "")
-            sequence = self._sequences.get(name)
-            if not sequence:
+            where, name = f"{table}.{column}", self._defaults.get(key)
+            sequence = self._sequences.get(name) if name else None
+            if not name or not sequence:
                 problems.append(f"{where} has no readable sequence")
                 continue
-            shown = name.removeprefix("public.")
+            counter = shown_table(name)
             if sequence.owner and sequence.owner != key:
-                problems.append(f"{where} takes numbers from {shown}, which belongs to {_show(sequence.owner)}")
+                problems.append(f"{where} takes numbers from {counter}, which belongs to {_show(sequence.owner)}")
                 continue
             if not sequence.owner:
-                notes.append(f"{shown} is not owned by {where}")
+                notes.append(f"{counter} is not owned by {where}")
             following = sequence.following(self._types[key[0]][column])
             if not following:
-                problems.append(f"{shown} of {where} is exhausted")
+                problems.append(f"{counter} of {where} is exhausted")
                 continue
             value, end = following
             if key not in self._stores:
@@ -289,19 +256,22 @@ class PgData:
                 " WHERE v BETWEEN ? AND ? AND (v - ?) % ? = 0", min(value, end), max(value, end), value, abs(sequence.step),
             )
             if taken:
-                problems.append(f"{shown} of {where} is behind the stored rows, it will repeat {taken} used number(s)")
+                problems.append(f"{counter} of {where} is behind the stored rows, it will repeat {taken} used number(s)")
             elif (left := (end - value) // sequence.step + 1) < FEW_LEFT:
-                notes.append(f"{shown} of {where} is almost exhausted, numbers left: {left}")
+                notes.append(f"{counter} of {where} is almost exhausted, numbers left: {left}")
         return problems, notes
 
 
 def _show(key: Key) -> str:
-    return f"{key[0].removeprefix('public.')} ({', '.join(key[1])})"
+    return f"{shown_table(key[0])} ({', '.join(map(shown, key[1]))})"
 
 
 def read_structure(lines: Iterable[bytes]) -> PgData:
     data = PgData()
-    for line in lines:
-        data.feed_schema(line)
+    for item in read_script(lines):
+        if isinstance(item, Copy):
+            raise Unreadable("rows where only the structure was expected")
+        if isinstance(item, Statement):
+            data.structure(item)
     data.plan()
     return data

@@ -16,6 +16,8 @@ import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
 
+from pg_script import ID, QNAME, Statement, shown, shown_table
+
 Schema = dict[str, dict[str, str]]
 
 # What each migration adds. Keep in step with backend/alembic/versions: a frozen copy, not an import,
@@ -214,116 +216,98 @@ def _foreign_key(columns: Iterable[str], target: str, target_columns: Iterable[s
 
 
 # ---------------- PostgreSQL ----------------
-_ID = r'(?:"(?:[^"]|"")+"|[\w$]+)'
-_TABLE = rf"public\.({_ID})"
-_STORAGE = r"(?:\s+WITH \([^()]*\))?"  # fillfactor and the like: tuning, not structure
-_HEADER = re.compile(r"-- (?:Data for )?Name: (.*); Type: ([A-Z ]+); Schema: (.*?); Owner: .*\n")
-_KINDS = {"TABLE", "DEFAULT", "SEQUENCE", "CONSTRAINT", "FK CONSTRAINT", "CHECK CONSTRAINT", "INDEX"}
-_BEHAVIOUR = {"TRIGGER", "RULE", "POLICY", "ROW SECURITY"}
-
-
-def _name(raw: str) -> str:
-    return raw[1:-1].replace('""', '"') if raw.startswith('"') else raw
-
-
-def _names(raw: str) -> list[str]:
-    return [_name(m) for m in re.findall(_ID, raw)]
+STORAGE = r"(?: WITH \([^()]*\))?"  # fillfactor and the like: tuning, not structure
+_COLUMNS = rf"\(({ID}(?:, {ID})*)\)"
+_BEHAVIOUR = (  # kind, statement with the name and the table
+    ("TRIGGER", re.compile(rf"CREATE (?:CONSTRAINT )?TRIGGER (?P<name>{ID}) [^()]*? ON (?P<table>{QNAME}) .*")),
+    ("RULE", re.compile(rf"CREATE RULE (?P<name>{ID}) AS ON [A-Z]+ TO (?P<table>{QNAME}) .*")),
+    ("POLICY", re.compile(rf"CREATE POLICY (?P<name>{ID}) ON (?P<table>{QNAME})(?: .*)?")),
+    ("ROW SECURITY", re.compile(rf"ALTER TABLE (?:ONLY )?(?P<table>{QNAME}) (?P<name>ENABLE|FORCE) ROW LEVEL SECURITY")),
+)
 
 
 class PgSchema:
-    """Collects the structure from the SQL text of pg_restore, line by line, without the table data.
+    """Collects the structure of the schema public from the statements of pg_restore, without the table data.
 
-    pg_dump writes one object per entry, each after a `-- Name: ...; Type: ...` comment, in a fixed layout.
     Whatever does not have the layout of the released schema is recorded as a difference, not skipped.
     """
 
     def __init__(self) -> None:
-        self.entries: list[tuple[str, str, list[str]]] = []  # type, name, lines
-        self._lines: list[str] | None = None
+        self.schema: Schema = {}
+        self.behaviour: list[str] = []
 
-    def feed(self, raw: bytes) -> None:
-        line = raw.decode("utf-8", "replace")
-        if m := _HEADER.fullmatch(line):
-            self._lines = []
-            if m[3] == "public" and m[2] in _KINDS | _BEHAVIOUR:
-                self.entries.append((m[2], m[1], self._lines))
-        elif self._lines is not None:
-            self._lines.append(line)
-
-    def behaviour(self) -> list[str]:
-        return [f"{kind} {name}" for kind, name, _lines in self.entries if kind in _BEHAVIOUR]
-
-    def read(self) -> Schema:
-        schema: Schema = {}
-        rest = []
-        for kind, name, lines in self.entries:
-            text = "".join(lines)
-            if kind != "TABLE":
-                rest.append((kind, name, text))
-            elif m := re.search(rf"^CREATE (\w+ )?TABLE {_TABLE} \(\n(.*?)^\)(.*?);$", text, re.S | re.M):
-                items = schema[_name(m[2])] = self._columns(m[3])
-                if m[1] or not re.fullmatch(_STORAGE, m[4]):
+    def feed(self, s: Statement) -> None:
+        text = s.text
+        if m := re.match(rf"CREATE (UNLOGGED )?TABLE ({QNAME}) ", text):
+            if name := self._public(s, m[2]):
+                body = s.body()
+                items = self.schema[name] = self._columns(s, body[0] if body else [])
+                if m[1] or not body or " OF " in text.split("(")[0] or not re.fullmatch(STORAGE, body[1]):
                     items["special table options"] = ""
-        for kind, name, text in rest:
-            if kind in ("DEFAULT", "SEQUENCE"):
-                m = re.search(
-                    rf"^ALTER TABLE (?:ONLY )?{_TABLE} ALTER COLUMN ({_ID})"
-                    r" (?:SET DEFAULT nextval\(|ADD GENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY)", text, re.M,
-                )
-                if m and (items := schema.get(_name(m[1]), {})).get(column := _name(m[2])):
-                    items[column] = items[column].removesuffix(", generated") + ", generated"
-            elif kind == "INDEX":
-                self._index(schema, text)
-            elif "CONSTRAINT" in kind:
-                self._constraint(schema, name, text)
-        return schema
+        elif m := re.match(
+            rf"ALTER TABLE (?:ONLY )?({QNAME}) ALTER COLUMN ({ID})"
+            r" (?:SET DEFAULT nextval\(|ADD GENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY)", text,
+        ):
+            items = self.schema.get(self._public(s, m[1]), {})
+            if column := s.name(m[2]) if s.name(m[2]) in items else "":
+                items[column] = items[column].removesuffix(", generated") + ", generated"
+        elif m := re.match(rf"CREATE (UNIQUE )?INDEX ({ID}) ON (?:ONLY )?({QNAME}) (.*)", text):
+            self._index(s, m)
+        elif m := re.match(rf"ALTER TABLE (?:ONLY )?({QNAME}) ADD CONSTRAINT ({ID}) (.*)", text):
+            self._constraint(s, m)
+        else:
+            for kind, pattern in _BEHAVIOUR:
+                if (m := pattern.fullmatch(text)) and self._public(s, m["table"]):
+                    name = "" if kind == "ROW SECURITY" else f" {shown(s.name(m['name']))}"
+                    self.behaviour.append(f"{kind} {shown_table(s.table(m['table']))}{name}")
 
     @staticmethod
-    def _columns(body: str) -> dict[str, str]:
+    def _public(s: Statement, raw: str) -> str:
+        schema, name = s.table(raw)
+        return name if schema == "public" else ""
+
+    @staticmethod
+    def _columns(s: Statement, body: list[str]) -> dict[str, str]:
         items: dict[str, str] = {}
-        for line in body.splitlines():
-            line = line.strip().removesuffix(",")
-            if m := re.match(rf"CONSTRAINT ({_ID}) ", line):
-                items[f"CONSTRAINT {_name(m[1])}"] = ""
-            elif m := re.fullmatch(rf"({_ID}) (.+?)(?: CONSTRAINT {_ID})?( NOT NULL)?", line):
+        for item in body:
+            if m := re.match(rf"CONSTRAINT ({ID}) ", item):
+                items[f"CONSTRAINT {s.name(m[1])}"] = ""
+            elif m := re.fullmatch(rf"({ID}) (.+?)(?: CONSTRAINT {ID})?( NOT NULL)?", item):
                 kind, *default = re.split(r" DEFAULT | GENERATED ", m[2], maxsplit=1)
                 for pg, common in PG_TYPES.items():
                     kind = kind.replace(pg, common)
-                column = _name(m[1])
+                column = s.name(m[1])
                 items[column] = _column(column, kind, bool(m[3]), bool(default) and default[0].startswith("nextval("))
                 if " GENERATED " in m[2]:
                     items[column] += ", computed"
-            elif line:
+            else:
                 items["unreadable column definition"] = ""
         return items
 
-    @staticmethod
-    def _index(schema: Schema, text: str) -> None:
-        m = re.search(rf"^CREATE (UNIQUE )?INDEX ({_ID}) ON (?:ONLY )?{_TABLE} (.*?);$", text, re.S | re.M)
-        if not m or _name(m[3]) not in schema:
+    def _index(self, s: Statement, m: re.Match[str]) -> None:
+        if (table := self._public(s, m[3])) not in self.schema:
             return
-        items, index = schema[_name(m[3])], _name(m[2])
-        plain = re.fullmatch(rf"USING btree \(({_ID}(?:, {_ID})*)\){_STORAGE}", m[4])
+        items, index = self.schema[table], s.name(m[2])
+        plain = re.fullmatch(rf"USING btree {_COLUMNS}{STORAGE}", m[4])
         if m[1]:
-            items[_unique(_names(plain[1])) if plain else f"UNIQUE INDEX {index}"] = ""
+            items[_unique(s.names(plain[1])) if plain else f"UNIQUE INDEX {index}"] = ""
         else:
-            items[index] = f"INDEX ({', '.join(_names(plain[1]))})" if plain else "INDEX of another kind"
+            items[index] = f"INDEX ({', '.join(s.names(plain[1]))})" if plain else "INDEX of another kind"
 
-    @staticmethod
-    def _constraint(schema: Schema, entry: str, text: str) -> None:
-        m = re.search(rf"^ALTER TABLE (?:ONLY )?{_TABLE}\s+ADD CONSTRAINT ({_ID}) (.*?);$", text, re.S | re.M)
-        if not m:  # pg_dump names the entry "<table> <constraint>"
-            schema.setdefault(entry.split(" ")[0], {})[f"CONSTRAINT {entry}"] = ""
+    def _constraint(self, s: Statement, m: re.Match[str]) -> None:
+        table = self._public(s, m[1])
+        if not table:
             return
-        items = schema.setdefault(_name(m[1]), {})
-        columns = rf"\(({_ID}(?:, {_ID})*)\)"
-        if k := re.fullmatch(rf"(PRIMARY KEY|UNIQUE) {columns}{_STORAGE}", m[3]):
-            names = _names(k[2])
+        items = self.schema.setdefault(table, {})
+        if k := re.fullmatch(rf"(PRIMARY KEY|UNIQUE) {_COLUMNS}{STORAGE}", m[3]):
+            names = s.names(k[2])
             items[_unique(names) if k[1] == "UNIQUE" else f"PRIMARY KEY ({', '.join(names)})"] = ""
-        elif k := re.fullmatch(rf"FOREIGN KEY {columns} REFERENCES {_TABLE}{columns}((?: ON (?:UPDATE|DELETE) [A-Z ]+?)*)", m[3]):
-            items[_foreign_key(_names(k[1]), _name(k[2]), _names(k[3]))] = k[4].strip()
+        elif (k := re.fullmatch(
+            rf"FOREIGN KEY {_COLUMNS} REFERENCES ({QNAME}) ?{_COLUMNS}((?: ON (?:UPDATE|DELETE) [A-Z ]+?)*)", m[3]
+        )) and self._public(s, k[2]):
+            items[_foreign_key(s.names(k[1]), s.table(k[2])[1], s.names(k[3]))] = k[4].strip()
         else:  # CHECK, EXCLUDE, NOT VALID, DEFERRABLE, NULLS NOT DISTINCT...
-            items[f"CONSTRAINT {_name(m[2])}"] = ""
+            items[f"CONSTRAINT {s.name(m[2])}"] = ""
 
 
 # ---------------- Comparison ----------------
@@ -386,9 +370,12 @@ def schema_problem(actual: Schema, versions: list[str]) -> str | None:
         if not any(found[nearest]):
             return None
         return f"the database has no version and its columns match no release, compared with {nearest} it {_describe(found[nearest])}"
-    if len(versions) > 1 or versions[0] not in known:
-        shown = (v if re.fullmatch(r"[\w.-]{1,64}", v) else "(unreadable)" for v in versions[:5])
-        return f"version {', '.join(shown)} is unknown to this release"
+    # The stored value is not shown: it is unknown, so it may be any text
+    if unknown := sum(v not in known for v in versions):
+        rows = f" ({unknown} of {len(versions)} rows of alembic_version)" if len(versions) > 1 else ""
+        return f"the recorded version is unknown to this release{rows}. It knows {', '.join(known)}"
+    if len(versions) > 1:
+        return f"alembic_version has {len(versions)} rows instead of one: {', '.join(sorted(versions))}"
     differences = _differences(actual, known[versions[0]], latest)
     if not any(differences):
         return None

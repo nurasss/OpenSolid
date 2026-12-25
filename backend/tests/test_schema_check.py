@@ -59,9 +59,9 @@ def _read(url: str) -> dict[str, dict[str, str]]:
         finally:
             conn.close()
     reader = schema_check.PgSchema()
-    for line in _pg_text(url, "--schema-only"):
-        reader.feed(line)
-    return reader.read()
+    for item in sys.modules["pg_script"].read_script(_pg_text(url, "--schema-only")):
+        reader.feed(item)
+    return reader.schema
 
 
 def _state(url: str) -> Any:

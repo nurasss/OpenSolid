@@ -27,6 +27,7 @@ from app import main as app_main
 from app.db import session as db_sess
 
 pg_data_check = sys.modules["pg_data_check"]
+pg_script = sys.modules["pg_script"]
 SECRET = "ivan.secret@example.test"
 SEQ = "audit_logs_id_seq"
 ORPHAN = (
@@ -60,12 +61,12 @@ def _table(sequence: str, state: str, ids: list[int], kind: str = "integer", own
 def _judge(sequence: str, state: str, ids: list[int], **options: str) -> tuple[str, str]:
     *structure, last = _table(sequence, state, [], **options)
     data = pg_data_check.read_structure(structure)
-    data.copy("public.audit_logs", "id, org_id")
+    data.copy(("public", "audit_logs"), ["id", "org_id"])
     for i in ids:
         data.row(f"{i}\tx\n".encode())
-    data.other(b"-- Name: s; Type: SEQUENCE SET; Schema: public; Owner: o\n")
     if last:
-        data.other(f"SELECT pg_catalog.setval('public.s', {last.decode()});\n".encode())
+        for statement in pg_script.read_script([f"SELECT pg_catalog.setval('public.s', {last.decode()});\n".encode()]):
+            data.other(statement)
     assert not data.unproven and not list(data.key_problems())
     problems, notes = data.counter_problems()
     data.close()
@@ -117,7 +118,7 @@ def test_keys_are_compared_as_whole_values_in_any_column_order() -> None:
         "-- Name: e u; Type: CONSTRAINT; Schema: public; Owner: o\nALTER TABLE ONLY public.e\n    ADD CONSTRAINT u UNIQUE (a, b);\n"
     )
     data = pg_data_check.read_structure(structure.encode().splitlines(keepends=True))
-    data.copy("public.e", "b, a")
+    data.copy(("public", "e"), ["b", "a"])
     for row in (b"x\t1\n", b"x\t1\n", b"\\N\t1\n", b"\\N\t1\n", b"x\\t1\t1\n"):
         data.row(row)
     assert list(data.key_problems()) == ["e (a, b): 1 row(s) repeat a UNIQUE value"]
