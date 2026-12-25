@@ -110,6 +110,8 @@ class FaceSummary:
     normal: tuple[float, float, float]
     centroid: tuple[float, float, float]
     area_mm2: float
+    # The opposite normal that releases up to 2df61e5 reported for this face, see axis_normal
+    normal_before: tuple[float, float, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -242,6 +244,19 @@ def check_closed_manifold(shape: TopoDS_Shape) -> tuple[bool, int]:
     return is_closed, open_edges
 
 
+def axis_normal(face: TopoDS_Face) -> tuple[float, float, float]:
+    """Direction of the plane axis, turned with the face. It points into the body if the plane frame is left-handed.
+
+    Face names were derived from it since v1.0 and still are: with the true normal the name `top` of a revolve would
+    move from its lower to its upper face, and stored references with it.
+    """
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    d = BRepAdaptor_Surface(face, True).Plane().Axis().Direction()
+    sign = -1.0 if face.Orientation() == TopAbs_REVERSED else 1.0
+    return sign * float(d.X()), sign * float(d.Y()), sign * float(d.Z())
+
+
 def face_properties(face: TopoDS_Face) -> tuple[bool, int, tuple[float, float, float], tuple[float, float, float], float]:
     """Return (is_planar, loop_count, normal, centroid, area_mm2)."""
     surf = BRepAdaptor_Surface(face, True)
@@ -253,15 +268,11 @@ def face_properties(face: TopoDS_Face) -> tuple[bool, int, tuple[float, float, f
     centroid = (float(cm.X()), float(cm.Y()), float(cm.Z()))
 
     if is_planar:
-        pln = surf.Plane()
-        d = pln.Axis().Direction()
-        nx, ny, nz = float(d.X()), float(d.Y()), float(d.Z())
-        # Respect face orientation
-        from OCP.TopAbs import TopAbs_REVERSED
-
-        if face.Orientation() == TopAbs_REVERSED:
-            nx, ny, nz = -nx, -ny, -nz
-        normal = (nx, ny, nz)
+        # The surface faces along X x Y of its frame. The frame may be left-handed (the lower face of a revolve),
+        # then its axis points the other way
+        normal = axis_normal(face)
+        if not surf.Plane().Direct():
+            normal = (-normal[0], -normal[1], -normal[2])
     else:
         normal = (0.0, 0.0, 1.0)
 
@@ -388,7 +399,10 @@ def _semantic_face_key_for_box_normal(
 def name_new_faces(faces: dict[int, TopoDS_Face], feature_id: str, used: set[str] | None = None) -> dict[int, TopoRef]:
     """Names of faces that have none yet: the direction and a number in a repeatable order."""
     taken = set(used or ())
-    props = {i: face_properties(f) for i, f in faces.items()}
+    props = {}
+    for i, f in faces.items():
+        is_planar, loops, normal, centroid, area = face_properties(f)
+        props[i] = is_planar, loops, axis_normal(f) if is_planar else normal, centroid, area
     order = sorted(
         faces,
         key=lambda i: (
@@ -549,11 +563,17 @@ def _edge_order(mid: tuple[float, float, float]) -> tuple[float, float, float]:
     return round(mid[2], 3), round(mid[0], 3), round(mid[1], 3)
 
 
+def _against(a: tuple[float, float, float], b: tuple[float, float, float]) -> bool:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0.0
+
+
 def _summaries(registry: TopoRegistry) -> tuple[list[FaceSummary], list[EdgeSummary]]:
     """Face and edge measurements under the names that the registry already holds."""
     face_summaries: list[FaceSummary] = []
     for tref in registry.active_refs("face"):
-        is_planar, loop_count, normal, centroid, area = face_properties(registry.get_shape(tref))
+        face = TopoDS.Face(registry.get_shape(tref))
+        is_planar, loop_count, normal, centroid, area = face_properties(face)
+        before = axis_normal(face) if is_planar else normal
         face_summaries.append(
             FaceSummary(
                 topo_ref=tref,
@@ -562,6 +582,7 @@ def _summaries(registry: TopoRegistry) -> tuple[list[FaceSummary], list[EdgeSumm
                 normal=normal,
                 centroid=centroid,
                 area_mm2=area,
+                normal_before=before if _against(before, normal) else None,
             )
         )
     # Sort face summaries deterministically by canonical key
