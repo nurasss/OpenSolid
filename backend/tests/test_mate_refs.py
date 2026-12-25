@@ -18,6 +18,7 @@ from test_exact_geometry import PART, _blind, _circle, _f
 
 from app import main as app_main
 from app.cad.assembly_solver import RigidTransform
+from app.cad.mate_refs import _digest
 from app.db import session as db_sess
 
 PLATE = "part_plate_01"
@@ -308,6 +309,132 @@ def test_parts_of_two_divided_faces_have_their_own_names(bench: Bench) -> None:
     bench.save_assembly(old)
     _as_written_by_v11(bench)
     assert len(bench.refused(old, "AMBIGUOUS")["candidates"]) == 2
+
+
+# ---------------- An occurrence moved to another part revision without a trace (MATES-3) ----------------
+SWAPPED = _plate(("c1", P2, 3.0), ("c2", P1, 6.0))
+SHALLOWER = _plate(("c1", P1, 3.0), ("c2", P2, 6.0))
+
+
+def _moved_without_trace(bench: Bench, first: Any, second: Any, at: Any, *, before_12: bool) -> tuple[dict[str, Any], int, int]:
+    """Both part revisions exist, a face of the first one is attached, then PATCH of an older release moves both occurrences."""
+    old, new = bench.save_part(first), bench.save_part(second)
+    snapshot = bench.snapshot(_bare(bench.refs(old)[at]), old)
+    bench.save_assembly(snapshot)
+    # The save proves nothing here, so the names stay bare; older releases never did more than that
+    assert all("evidence" not in m["refA"] for m in bench.assembly()["snapshot"]["mates"])
+    for occ in snapshot["occurrences"]:
+        occ["partRev"] = new
+    _sql("UPDATE revisions SET snapshot = :s WHERE artifact_id = 'asm_plates_01' AND rev = (SELECT current_rev FROM artifacts WHERE artifact_id = 'asm_plates_01')", s=json.dumps(snapshot))
+    if before_12:
+        _as_written_by_v11(bench)
+    app_main._PART_CACHES.clear()
+    return snapshot, old, new
+
+
+@pytest.mark.parametrize("before_12", [True, False])
+def test_a_moved_occurrence_never_gets_the_neighbouring_pocket(bench: Bench, before_12: bool) -> None:
+    snapshot, old, new = _moved_without_trace(bench, TWO, SWAPPED, (20, 25, 4), before_12=before_12)
+    before = _everything()
+    issue = bench.refused(snapshot, "CHANGED")
+    assert [20, 25, 4] in [c["centroid"] for c in issue["candidates"]]  # there is always something to choose from
+    assert {i["reason"] for i in bench.assembly()["mateIssues"]} == {issue["reason"]}
+    assert _everything() == before
+
+    # Saving it unchanged, or changing something else, does not turn the name into a proof
+    bench.save_assembly({**snapshot, "note": "x"})
+    assert bench.client.patch("/v1/assemblies/asm_plates_01/occurrences/B", headers=H, json={"name": "pin"}).status_code == 200
+    app_main._PART_CACHES.clear()
+    stored = bench.assembly()["snapshot"]
+    assert all("evidence" not in m["refA"] for m in stored["mates"])
+    bench.refused(stored, issue["reason"])
+    r = bench.client.patch("/v1/assemblies/asm_plates_01/occurrences/B", headers=H, json={"partRev": old})
+    assert r.status_code == 200  # side B is an explicit point
+    r = bench.client.patch("/v1/assemblies/asm_plates_01/occurrences/A", headers=H, json={"partRev": old})
+    assert (r.status_code, r.json()["code"]) == (409, "MATE_REF_UNCONFIRMED")
+
+    # The person selects the pocket again
+    for mate in stored["mates"]:
+        mate["refA"] = next(c["topoRef"] for c in issue["candidates"] if c["centroid"] == [20, 25, 4])
+    for occ in stored["occurrences"]:
+        occ["partRev"] = new
+    bench.save_assembly(stored)
+    app_main._PART_CACHES.clear()
+    assert bench.assembly()["mateIssues"] == []
+    assert bench.position(bench.assembly()["snapshot"]) == (20, 25, 4)
+
+
+def test_a_change_of_depths_only(bench: Bench) -> None:
+    """c1 keeps its place for v1.1; for a name that rc builds could give to another pocket it is refused."""
+    snapshot, _, _ = _moved_without_trace(bench, TWO, SHALLOWER, (20, 25, 4), before_12=True)
+    assert bench.position(snapshot) == (20, 25, 7)
+    bench.save_assembly(snapshot)
+    assert all("evidence" in m["refA"] for m in bench.assembly()["snapshot"]["mates"])
+    snapshot, _, _ = _moved_without_trace(bench, TWO, SHALLOWER, (75, 20, 7), before_12=False)
+    bench.refused(snapshot, "AMBIGUOUS")
+
+
+def test_a_face_that_is_the_same_in_every_revision_needs_no_new_choice(bench: Bench) -> None:
+    for features in (TWO, _plate(("c1", P1, 5.0), ("c2", P2, 3.0)), _plate(("c1", P1, 4.0), ("c2", P2, 2.0))):
+        last = bench.save_part(features)
+    snapshot = bench.snapshot(_bare(bench.refs(last)[20, 25, 6]), last)
+    bench.save_assembly(snapshot)
+    _as_written_by_v11(bench)
+    assert bench.position(snapshot) == (20, 25, 6)
+
+
+def _version_1(ref: dict[str, Any]) -> dict[str, Any]:
+    """The same reference as 2df61e5 wrote it."""
+    evidence = {k: v for k, v in ref["evidence"].items() if k != "check"} | {"v": 1}
+    return {**ref, "evidence": {**evidence, "check": _digest([ref["canonical"], evidence])}}
+
+
+def test_evidence_that_2df61e5_stamped_on_the_wrong_face_is_found(bench: Bench) -> None:
+    snapshot, _, new = _moved_without_trace(bench, TWO, SWAPPED, (20, 25, 4), before_12=True)
+    wrong = _version_1(bench.refs(new)[75, 20, 7])  # it has the same name
+    stamped = copy.deepcopy(snapshot)
+    for mate in stamped["mates"]:
+        mate["refA"] = wrong
+    bench.save_assembly(stamped)  # a new revision, the bare one stays in the history
+    bench.refused(stamped, "UNPROVEN_SAVE")
+    # PATCH stamped the old revision itself
+    _sql("DELETE FROM revisions WHERE artifact_id = 'asm_plates_01' AND rev = (SELECT MAX(rev) FROM revisions WHERE artifact_id = 'asm_plates_01')")
+    _sql("UPDATE artifacts SET current_rev = current_rev - 1 WHERE artifact_id = 'asm_plates_01'")
+    _sql("UPDATE revisions SET snapshot = :s WHERE artifact_id = 'asm_plates_01' AND rev = (SELECT current_rev FROM artifacts WHERE artifact_id = 'asm_plates_01')", s=json.dumps(stamped))
+    bench.refused(stamped, "UNPROVEN_SAVE")
+    # A choice made now is trusted
+    for mate in stamped["mates"]:
+        mate["refA"] = bench.refs(new)[20, 25, 4]
+    assert bench.position(stamped) == (20, 25, 4)
+
+
+def test_correct_evidence_of_2df61e5_still_works(bench: Bench) -> None:
+    rev = bench.save_part(TWO)
+    snapshot = bench.snapshot(_version_1(bench.refs(rev)[75, 20, 7]), rev)
+    bench.save_assembly(snapshot)
+    assert bench.position(snapshot) == (75, 20, 7)
+
+
+def test_names_of_a_part_that_an_rc_build_saved_in_one_piece(bench: Bench) -> None:
+    """The stored names are what every rc build showed, so only a clash with a present name is ambiguous."""
+    rev = bench.save_part(TWO)
+    names = {(20, 25, 4): "c2:face:top", (75, 20, 7): "c2:face:top_1", (50.79, 25.79, 10): "c2:face:top_2"}
+    (stored,) = _sql("SELECT metrics FROM revisions WHERE artifact_id = :a AND rev = :r", a=PLATE, r=rev)[0]
+    metrics = json.loads(stored)
+    refs = {}
+    for face in metrics["faces"]:
+        at = tuple(round(c, 2) for c in face["centroid"])
+        if at in names:
+            feature, _, key = names[at].split(":")
+            face["topoRef"] = refs[at] = {"featureId": feature, "localKey": key, "entityType": "face", "canonical": names[at]}
+    _sql("UPDATE revisions SET metrics = :m WHERE artifact_id = :a AND rev = :r", m=json.dumps(metrics), a=PLATE, r=rev)
+    for at, ref in refs.items():
+        snapshot = bench.snapshot(ref, rev)
+        bench.save_assembly(snapshot)
+        if at == (20, 25, 4):
+            bench.refused(snapshot, "AMBIGUOUS")
+        else:
+            assert bench.position(snapshot) == at
 
 
 # ---------------- Selecting again ----------------

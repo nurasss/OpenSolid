@@ -1,8 +1,10 @@
 """Faces of assembly mates: proven from stored evidence, or refused with a reason (SLD-F04, SLD-MATES-GUARD).
 
 Mates saved by earlier releases hold a face name only. Such a name is accepted when the records of this database leave
-one possible face for it: who wrote the assembly revision, which part revision it was selected on, and that the part
-has not been edited in place since. A client that sends a bare name which was never saved has no such record.
+one possible face for it. Which part revision it was selected on is not recorded: an occurrence could be moved to
+another revision in place without a trace. So the name has to lead to the same face from every part revision that
+existed when the assembly was saved, none of them edited in place since. A client that sends a bare name which was
+never saved has no such record.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.cad.assembly_solver import MATE_KINDS, NAMED_AXES, Mate
 from app.cad.confirmed_face import InvalidFaceRefError, face_ref_from_json
 from app.cad.kernel import FaceSummary
-from app.cad.mate_refs import MateRefError, PartFaces, possible_meanings
+from app.cad.mate_refs import MateRefError, PartFaces, alike, history_digest, possible_meanings
 from app.cad.rebuild_engine import Feature, RebuildReport
 from app.cad.topo_naming import TopoRef
 from app.core.errors import ProblemError
@@ -31,6 +33,9 @@ _WRITTEN_BEFORE_12 = "artifact.revision.create"
 _WRITTEN = (_WRITTEN_BEFORE_12, "artifact.revision.created", "artifact.create", "conflict.save_copy", "conflict.manual_merge")
 _NEW_REVISION = (_WRITTEN_BEFORE_12, "artifact.revision.created")
 _EDITED_IN_PLACE = ("part.rebuild", "part.rebind")
+# These are measured along the normal of side A, the others do not depend on its sign
+_SIGNED_KINDS = ("offset_plane", "limit_translation")
+_MAX_CANDIDATES = 50
 SELECT_AGAIN = (
     "Select the face again from the candidates or from GET /v1/artifacts/{partId}?rev={partRev}, put its complete "
     "topoRef into the mate and save the assembly."
@@ -43,8 +48,9 @@ LoadPart = Callable[[str, int], tuple[Artifact, Revision, RebuildReport]]
 class _Record:
     """A saved assembly revision that holds the bare name."""
 
-    part_rev: int
+    name: TopoRef
     logged: int  # position in the audit log; whatever happened later has a larger one
+    copied: bool  # the draft is older than its copy, by an unknown time
     before_12: bool
 
 
@@ -96,16 +102,44 @@ class MateResolver:
             self._faces[key] = PartFaces(part_id, rev, features, report.body)
         return self._faces[key]
 
-    def face(self, ref: dict[str, Any], name: TopoRef, mate_id: str, side: str, part_id: str, rev: int) -> FaceSummary:
+    def face(self, mate: dict[str, Any], side: str, name: TopoRef, part_id: str, rev: int) -> FaceSummary:
         """The proven face of a mate on this part revision. Raises MateRefError."""
-        target = self.faces(part_id, rev)
+        ref, target = mate[f"ref{side}"], self.faces(part_id, rev)
+        evidence = ref.get("evidence") if "evidence" in ref else None
         if "evidence" in ref:
-            evidence = ref["evidence"]
-            found = target.find(name.canonical, evidence)
-            if evidence["history"] != target.history:
-                self._check_source(name, evidence)
-            return found
-        return self._from_records(name, mate_id, side, part_id, rev, target)
+            found = target.find(name.canonical, ref["evidence"])
+            if ref["evidence"]["history"] != target.history:
+                self._check_source(name, ref["evidence"])
+            if ref["evidence"]["v"] == 1:
+                self._check_stamped(mate, side, name, part_id, target, found)
+        else:
+            found = self._from_records(self._records(mate["mateId"], side, part_id, name), name, part_id, target)
+        if (
+            found.normal_before and side == "A" and mate.get("kind") in _SIGNED_KINDS
+            and not (evidence is not None and evidence["v"] > 1)
+        ):
+            raise MateRefError(
+                "NORMAL_CHANGED",
+                f"Earlier releases measured from face '{name.canonical}' into the body. The sign of the offset has to be checked.",
+                [found],
+            )
+        return found
+
+    def _check_stamped(
+        self, mate: dict[str, Any], side: str, name: TopoRef, part_id: str, target: PartFaces, found: FaceSummary
+    ) -> None:
+        """2df61e5 stamped bare names while saving after looking at two part revisions only. Repeat it with all."""
+        records = self._records(mate["mateId"], side, part_id, None)
+        for bare in dict.fromkeys(r.name for r in records):
+            try:
+                same = self._from_records([r for r in records if r.name == bare], bare, part_id, target).topo_ref == found.topo_ref
+            except MateRefError:
+                same = False
+            if not same:
+                raise MateRefError(
+                    "UNPROVEN_SAVE",
+                    f"Face '{name.canonical}' was attached while an older assembly was saved, and its records do not confirm it.",
+                )
 
     def _check_source(self, name: TopoRef, evidence: dict[str, Any]) -> None:
         """What the client says about an earlier revision has to be true while that revision can still be read."""
@@ -122,7 +156,9 @@ class MateResolver:
             raise MateRefError("INVALID", f"The evidence of face '{name.canonical}' does not match its revision.")
 
     # ---------------- Bare names of earlier releases ----------------
-    def _records(self, name: TopoRef, mate_id: str, side: str, part_id: str) -> Iterator[_Record]:
+    def _records(self, mate_id: str, side: str, part_id: str, name: TopoRef | None) -> list[_Record]:
+        """Saved assembly revisions where this side of the mate is a bare name: the given one, or any."""
+        out: list[_Record] = []
         holders = [self.assembly.artifact_id]
         if self.assembly.derived_from:  # a copy made while resolving a conflict
             holders.append(self.assembly.derived_from.rsplit("@", 1)[0])
@@ -132,15 +168,15 @@ class MateResolver:
         for row in rows:
             for mate in _mates(row.snapshot):
                 ref = mate.get(f"ref{side}")
-                if mate.get("mateId") != mate_id or not isinstance(ref, dict) or "evidence" in ref:
+                occ = _occurrences(row.snapshot).get(mate.get(f"occ{side}"))
+                if mate.get("mateId") != mate_id or not isinstance(ref, dict) or occ is None or occ.get("partId") != part_id:
                     continue
                 try:
-                    if _face_name(ref) != name:
-                        continue
+                    stored = _face_name(ref)
                 except (ValueError, InvalidFaceRefError):
                     continue
-                occ = _occurrences(row.snapshot).get(mate.get(f"occ{side}"))
-                if occ is None or occ.get("partId") != part_id:
+                stamped = "evidence" in ref
+                if stored is None or (name is not None and (stamped or stored != name)):
                     continue
                 entry = self.db.execute(
                     select(AuditLog).where(
@@ -149,9 +185,16 @@ class MateResolver:
                     ).order_by(AuditLog.id).limit(1)
                 ).scalar_one_or_none()
                 if entry is None:
-                    raise MateRefError("NO_EVIDENCE", f"There is no record of when face '{name.canonical}' was selected.")
-                copied = entry.action == "conflict.save_copy"  # the draft is older than its copy, by an unknown time
-                yield _Record(int(occ["partRev"]), 0 if copied else entry.id, entry.action == _WRITTEN_BEFORE_12)
+                    raise MateRefError("NO_EVIDENCE", f"There is no record of when face '{stored.canonical}' was selected.")
+                if stamped:
+                    # v1.0 and v1.1 wrote no evidence, so it was added to their revision in place
+                    if entry.action == _WRITTEN_BEFORE_12 and _version(ref) == 1:
+                        raise MateRefError(
+                            "UNPROVEN_SAVE", f"Face '{stored.canonical}' was attached later to an assembly of an older release."
+                        )
+                    continue
+                out.append(_Record(stored, entry.id, entry.action == "conflict.save_copy", entry.action == _WRITTEN_BEFORE_12))
+        return list(dict.fromkeys(out))
 
     def _part_log(self, part_id: str, after: int, actions: tuple[str, ...]) -> list[int]:
         return [r for r in self.db.execute(
@@ -161,34 +204,35 @@ class MateResolver:
             )
         ).scalars() if r is not None]
 
-    def _from_records(
-        self, name: TopoRef, mate_id: str, side: str, part_id: str, rev: int, target: PartFaces
-    ) -> FaceSummary:
-        records = list(dict.fromkeys(self._records(name, mate_id, side, part_id)))
+    def _from_records(self, records: list[_Record], name: TopoRef, part_id: str, target: PartFaces) -> FaceSummary:
         if not records:
             raise MateRefError("NO_EVIDENCE", f"The mate names face '{name.canonical}' without evidence and was never saved like this.")
-        part, _, _ = self._load(part_id, rev)
+        part, _, _ = self._load(part_id, target.rev)
         found: dict[str, FaceSummary] = {}
         for record in records:
-            # The face was picked on the pinned revision or, as v1.0 did, on the latest one of that time
             latest = min(self._part_log(part_id, record.logged, _NEW_REVISION), default=part.current_rev + 1) - 1
-            sources = {r for r in (latest, record.part_rev) if 1 <= r <= latest}
-            if sources & set(self._part_log(part_id, record.logged, _EDITED_IN_PLACE)):
+            if any(r <= latest for r in self._part_log(part_id, 0 if record.copied else record.logged, _EDITED_IN_PLACE)):
                 raise MateRefError("CHANGED", f"Part '{part_id}' was edited in place after face '{name.canonical}' was selected.")
-            for source_rev in sorted(sources):
+            seen: set[str] = set()
+            for source_rev in range(latest, 0, -1):
+                history = self._history(part_id, source_rev)
+                if history is None or (history in seen and record.before_12):
+                    continue
+                seen.add(history)
                 source = self.faces(part_id, source_rev)
-                meanings = possible_meanings(source, name, only_present_names=record.before_12)
+                meanings = self._named(record, part_id, source_rev, source, name)
                 if meanings is None or len(meanings) > 1:
                     raise MateRefError(
                         "AMBIGUOUS", f"Earlier builds gave the name '{name.canonical}' to different faces of this part.",
                         meanings if meanings and source is target else [],
                     )
                 for face in meanings:
-                    if not record.before_12 and not self._same_body(part_id, source_rev, source):
-                        raise MateRefError("AMBIGUOUS", f"Part '{part_id}' revision {source_rev} was stored with other faces than it has now.")
-                    if face.topo_ref != name and not self._was_measured(part_id, source_rev, name, face):
-                        raise MateRefError("AMBIGUOUS", f"Nothing confirms which face was called '{name.canonical}'.")
-                    now = target.find(face.topo_ref.canonical, source.evidence(face))
+                    try:
+                        now = target.find(face.topo_ref.canonical, source.evidence(face))
+                    except MateRefError as exc:
+                        raise MateRefError(
+                            exc.reason, f"If it was selected on part revision {source_rev}: {exc}", exc.candidates
+                        ) from exc
                     found[now.topo_ref.canonical] = now
         if len(found) == 1:
             return next(iter(found.values()))
@@ -201,34 +245,63 @@ class MateResolver:
             [f for f in (target.named(c.canonical) for c in state.candidates) if f],
         )
 
-    def _same_body(self, part_id: str, rev: int, source: PartFaces) -> bool:
-        """The build that wrote the revision measured the same faces, whatever it called them."""
-        _, row, _ = self._load(part_id, rev)
+    def _history(self, part_id: str, rev: int) -> str | None:
+        """None: the revision has no body, so nothing could be selected on it."""
+        row = self._revision(part_id, rev)
+        features = [Feature.from_dict(f) for f in (row.snapshot or {}).get("features", [])] if row is not None else []
+        return history_digest(features) if features else None
 
-        def measures(items: list[dict[str, Any]]) -> list[list[float]]:
-            return sorted([round(float(v), 2) + 0.0 for v in (*f["centroid"], *f["normal"], f["areaMm2"])] for f in items)
+    def _revision(self, part_id: str, rev: int) -> Revision | None:
+        return self.db.execute(
+            select(Revision).where(Revision.org_id == self.principal.org_id, Revision.artifact_id == part_id, Revision.rev == rev)
+        ).scalar_one_or_none()
 
-        stored = measures((row.metrics or {}).get("faces", []))
-        now = measures([f.to_dict() for f in source.body.face_summaries])
-        return len(stored) == len(now) and all(
-            abs(a - b) <= 0.02 for old, new in zip(stored, now, strict=True) for a, b in zip(old, new, strict=True)
-        )
+    def _named(self, record: _Record, part_id: str, rev: int, source: PartFaces, name: TopoRef) -> list[FaceSummary] | None:
+        """Every face of this part revision that the user could have seen under the name. None: they cannot be listed."""
+        if record.before_12:
+            return possible_meanings(source, name, only_present_names=True)
+        if name.feature_id not in {f.feature_id for f in source.features}:
+            return []
+        stored = self._stored_names(part_id, rev, source)
+        if stored is None:
+            raise MateRefError("AMBIGUOUS", f"Part '{part_id}' revision {rev} was stored with other faces than it has now.")
+        if any(face.topo_ref.canonical != old for old, face in stored.items()) and self._saved_once(part_id, rev):
+            # Only builds from 1.2.0-rc1 up to ccedacd named faces like this, and all of them give the same names to a
+            # part that was saved in one piece. So a user saw the stored name or the present one.
+            both = [stored.get(name.canonical), source.named(name.canonical)]
+            return list({f.topo_ref.canonical: f for f in both if f}.values())
+        meanings = possible_meanings(source, name, only_present_names=False)
+        if meanings and len(meanings) == 1 and meanings[0].topo_ref != name and stored.get(name.canonical) is not meanings[0]:
+            raise MateRefError("AMBIGUOUS", f"Nothing confirms which face was called '{name.canonical}'.")
+        return meanings
 
-    def _was_measured(self, part_id: str, rev: int, name: TopoRef, face: FaceSummary) -> bool:
-        """The build that used the other name has stored its own measurements under it."""
-        _, row, _ = self._load(part_id, rev)
-        for stored in (row.metrics or {}).get("faces", []):
-            ref = stored.get("topoRef")
-            if isinstance(ref, dict) and ref.get("canonical") == name.canonical:
-                now = face.to_dict()
-                return all(
-                    abs(float(a) - float(b)) <= 0.01
-                    for a, b in zip(
-                        [*stored["centroid"], *stored["normal"], stored["areaMm2"]],
-                        [*now["centroid"], *now["normal"], now["areaMm2"]], strict=True,
-                    )
-                )
-        return False
+    def _saved_once(self, part_id: str, rev: int) -> bool:
+        """The revision is recorded from its beginning and was never edited in place."""
+        actions = set(self.db.execute(
+            select(AuditLog.action).where(
+                AuditLog.org_id == self.principal.org_id, AuditLog.target_id == part_id, AuditLog.new_rev == rev,
+                AuditLog.action.in_((*_WRITTEN, *_EDITED_IN_PLACE)),
+            )
+        ).scalars())
+        return bool(actions & set(_WRITTEN)) and not actions & set(_EDITED_IN_PLACE)
+
+    def _stored_names(self, part_id: str, rev: int, source: PartFaces) -> dict[str, FaceSummary] | None:
+        """Name written with the revision -> the same face now. None if the measured faces are not the present ones."""
+        row = self._revision(part_id, rev)
+        left = list(source.body.face_summaries)
+        out: dict[str, FaceSummary] = {}
+        for stored in ((row.metrics or {}) if row else {}).get("faces", []):
+            old = [*stored["centroid"], *stored["normal"], stored["areaMm2"]]
+            match = [
+                f for f in left
+                if all(abs(float(a) - b) <= 0.02 for a, b in zip(old, (*f.centroid, *(f.normal_before or f.normal), f.area_mm2), strict=True))
+                or all(abs(float(a) - b) <= 0.02 for a, b in zip(old, (*f.centroid, *f.normal, f.area_mm2), strict=True))
+            ]
+            if len(match) != 1 or stored["topoRef"]["canonical"] in out:
+                return None
+            left.remove(match[0])
+            out[stored["topoRef"]["canonical"]] = match[0]
+        return out if out and not left else None
 
     # ---------------- Whole assembly ----------------
     def _sides(self, snapshot: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, TopoRef, dict[str, Any]]]:
@@ -253,23 +326,26 @@ class MateResolver:
             if occurrence_id is not None and occ["occurrenceId"] != occurrence_id:
                 continue
             try:
-                found = self.face(mate[f"ref{side}"], name, mate["mateId"], side, occ["partId"], int(occ["partRev"]))
+                found = self.face(mate, side, name, occ["partId"], int(occ["partRev"]))
                 self.faces(occ["partId"], int(occ["partRev"])).frame(found)
             except MateRefError as exc:
-                out.append(self._issue(mate["mateId"], side, name, occ, exc))
+                out.append(self._issue(mate, side, name, occ, exc))
             except ProblemError as exc:  # the part or its revision does not exist
                 if missing_part_is_error:
                     raise
-                out.append(self._issue(mate["mateId"], side, name, occ, MateRefError("PART_MISSING", exc.detail)))
+                out.append(self._issue(mate, side, name, occ, MateRefError("PART_MISSING", exc.detail)))
         return out
 
-    def _issue(self, mate_id: str, side: str, name: TopoRef, occ: dict[str, Any], exc: MateRefError) -> dict[str, Any]:
+    def _issue(self, mate: dict[str, Any], side: str, name: TopoRef, occ: dict[str, Any], exc: MateRefError) -> dict[str, Any]:
         part_id, rev = occ["partId"], int(occ["partRev"])
         here = self._faces.get((part_id, rev))
+        likely = [f for f in exc.candidates if here and here.named(f.topo_ref.canonical) is f]
+        if here and not likely:
+            likely = alike(here, name, mate[f"ref{side}"].get("evidence"))
         return {
-            "mateId": mate_id, "side": side, "occurrenceId": occ["occurrenceId"], "partId": part_id, "partRev": rev,
+            "mateId": mate["mateId"], "side": side, "occurrenceId": occ["occurrenceId"], "partId": part_id, "partRev": rev,
             "faceRef": name.canonical, "reason": exc.reason, "detail": str(exc),
-            "candidates": [{**f.to_dict(), "topoRef": here.ref(f)} for f in exc.candidates if here and here.named(f.topo_ref.canonical) is f],
+            "candidates": [{**f.to_dict(), "topoRef": here.ref(f)} for f in likely[:_MAX_CANDIDATES] if here],
         }
 
     def refuse(self, issues: list[dict[str, Any]]) -> ProblemError:
@@ -304,7 +380,7 @@ class MateResolver:
                 ref, occ = mate[f"ref{side}"], occs[mate[f"occ{side}"]]
                 if (name := _face_name(ref)) is not None:
                     part_id, rev = occ["partId"], int(occ["partRev"])
-                    face = self.face(ref, name, mate["mateId"], side, part_id, rev)
+                    face = self.face(mate, side, name, part_id, rev)
                     point, direction = self.faces(part_id, rev).frame(face)
                     ref = {"point": list(point), "normal": list(direction)}
                 refs[side] = ref
@@ -322,11 +398,16 @@ class MateResolver:
                 continue
             try:
                 part_id, rev = occ["partId"], int(occ["partRev"])
-                face = self.face(mate[f"ref{side}"], name, mate["mateId"], side, part_id, rev)
+                face = self.face(mate, side, name, part_id, rev)
                 mate[f"ref{side}"] = self.faces(part_id, rev).ref(face)
             except (MateRefError, ProblemError, KeyError, TypeError, ValueError):
                 continue
         return out
+
+
+def _version(ref: dict[str, Any]) -> Any:
+    evidence = ref.get("evidence")
+    return evidence.get("v") if isinstance(evidence, dict) else None
 
 
 def _mates(snapshot: Any) -> list[dict[str, Any]]:

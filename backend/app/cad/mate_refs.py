@@ -41,13 +41,20 @@ from app.cad.kernel import (
 from app.cad.rebuild_engine import Feature, PartRebuildCache, profile_to_mm, rebuild_part
 from app.cad.topo_naming import TopoRef, TopoRegistry
 
-EVIDENCE_VERSION = 1
+# 2: complete references of the present API, and names proven against every earlier part revision.
+# 1: written by 2df61e5, which could also stamp an unproven name while saving, and had some normals inverted.
+EVIDENCE_VERSION = 2
+KNOWN_VERSIONS = (1, 2)
 POSITION_TOL_MM = 1e-4
 DIRECTION_TOL = 1e-6
 # Sizes along the direction of an extrusion or a cut. They move its caps and change nothing else.
 _CAP_PARAMETERS = frozenset({"distance", "height", "depth", "throughAll"})
 
 Vec = tuple[float, float, float]
+_DIRECTIONS = {
+    "top": [0.0, 0.0, 1.0], "bottom": [0.0, 0.0, -1.0], "right": [1.0, 0.0, 0.0],
+    "left": [-1.0, 0.0, 0.0], "back": [0.0, 1.0, 0.0], "front": [0.0, -1.0, 0.0],
+}
 
 
 class MateRefError(ValueError):
@@ -343,6 +350,11 @@ class PartFaces:
             self._shapes[name] = _geometry(self.occt(face), face)
         return self._shapes[name]
 
+    def _shape_as_in(self, version: int, face: FaceSummary) -> dict[str, Any]:
+        """The present face in the terms of older evidence."""
+        shape = self.shape(face)
+        return {**shape, "normal": list(face.normal_before)} if version == 1 and face.normal_before else shape
+
     def occt(self, face: FaceSummary) -> TopoDS_Face:
         return TopoDS.Face(self.body.registry.get_shape(face.topo_ref))
 
@@ -394,7 +406,8 @@ class PartFaces:
             raise MateRefError("OTHER_PART", f"The face was selected on part '{evidence['partId']}', not on '{self.part_id}'.")
         stored = evidence["face"]
         if evidence["history"] == self.history:
-            same = [f for f in self.body.face_summaries if _same_face(stored, self.shape(f), self.occt(f))]
+            version = evidence["v"]
+            same = [f for f in self.body.face_summaries if _same_face(stored, self._shape_as_in(version, f), self.occt(f))]
             if len(same) == 1:
                 return same[0]
             raise MateRefError("MISMATCH", f"Face '{name}' does not match the revision it was selected in.")
@@ -415,7 +428,7 @@ class PartFaces:
         is_cap = axis is not None and abs(abs(_dot(axis, stored["normal"])) - 1.0) <= DIRECTION_TOL
         touching: list[tuple[FaceSummary, float]] = []
         for face in own:
-            now = self.shape(face)
+            now = self._shape_as_in(evidence["v"], face)
             if now["surface"] != "plane" or not _near(stored["normal"], now["normal"], DIRECTION_TOL):
                 continue
             shift = _offset(stored, now)
@@ -471,12 +484,23 @@ class PartFaces:
         raise MateRefError("NO_DIRECTION", f"Face '{face.topo_ref.canonical}' has neither a plane nor an axis.")
 
 
+def alike(faces: PartFaces, name: TopoRef, evidence: Any) -> list[FaceSummary]:
+    """Faces to offer when nothing is proven: planar ones that look the same way. They prove nothing."""
+    normal = evidence["face"].get("normal") if isinstance(evidence, dict) and isinstance(evidence.get("face"), dict) else None
+    if not (isinstance(normal, list) and len(normal) == 3 and all(isinstance(v, (int, float)) for v in normal)):
+        normal = _DIRECTIONS.get(name.local_key.split("_", 1)[0])
+    planar = [f for f in faces.body.face_summaries if f.is_planar]
+    if normal is None:
+        return [f for f in faces.body.face_summaries if not f.is_planar] if name.local_key.startswith("curved") else planar
+    return [f for f in planar if any(n and _dot(n, normal) > 0.99 for n in (f.normal, f.normal_before))]
+
+
 def check_evidence(name: str, evidence: Any) -> None:
     """Refuse evidence that is damaged, partly edited or belongs to another name."""
     try:
         rest = {k: v for k, v in evidence.items() if k != "check"}
         sound = (
-            evidence["v"] == EVIDENCE_VERSION and evidence["check"] == _digest([name, rest])
+            evidence["v"] in KNOWN_VERSIONS and evidence["check"] == _digest([name, rest])
             and isinstance(evidence["face"], dict) and {"surface", "centroid", "areaMm2", "loopCount"} <= evidence["face"].keys()
             and {"partId", "rev", "history", "madeBy", "feature", "twins"} <= evidence.keys()
             and all(math.isfinite(float(v)) for v in (*evidence["face"]["centroid"], evidence["face"]["areaMm2"]))
