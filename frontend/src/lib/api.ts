@@ -1,3 +1,5 @@
+import { can, type Permission } from './permissions';
+import { parseRetryAfter } from './retryAfter';
 import type {
   ArtifactData,
   AuditItem,
@@ -25,11 +27,16 @@ export interface ApiAuth {
 
 export class ApiProblemError extends Error {
   problem: ProblemJson;
-  constructor(problem: ProblemJson) {
+  retryAfterMs?: number;
+  constructor(problem: ProblemJson, retryAfterMs?: number) {
     super(problem.detail);
     this.problem = problem;
+    this.retryAfterMs = retryAfterMs;
   }
 }
+
+/** A connection that never answers must not hold the queue forever */
+const REQUEST_TIMEOUT_MS = 120_000;
 
 const API_BASE =
   typeof window !== 'undefined' &&
@@ -53,31 +60,49 @@ function authHeaders(auth: ApiAuth, extra?: Record<string, string>): Record<stri
   };
 }
 
-async function reqJson<T>(path: string, auth: ApiAuth, init?: RequestInit): Promise<T> {
+/** Commands the current role may not give are not sent at all */
+function requireAny(auth: ApiAuth, need: Permission[]): void {
+  if (need.some((p) => can(auth, p))) return;
+  throw new ApiProblemError({
+    status: 403,
+    code: 'ROLE_NOT_ALLOWED',
+    title: 'Not allowed for this role',
+    detail: `Role '${auth.role}' cannot do this (${need.join(' / ')}). Nothing was sent.`,
+    traceId: '',
+    allowedAction: 'Switch to a role with this right or ask an administrator.',
+  });
+}
+
+async function problemFrom(res: Response): Promise<ApiProblemError> {
+  const body = (await res.json().catch(() => null)) as Partial<ProblemJson> | null;
+  return new ApiProblemError(
+    {
+      code: `HTTP_${res.status}`,
+      title: res.statusText,
+      detail: `Request failed with HTTP ${res.status}`,
+      traceId: res.headers.get('X-Trace-Id') ?? '',
+      allowedAction: 'Retry the operation or check API server health.',
+      ...body,
+      status: res.status,
+    },
+    parseRetryAfter(res.headers.get('Retry-After'), res.headers.get('Date'), Date.now()),
+  );
+}
+
+/** `need`: the request is a command and requires one of these rights */
+async function reqJson<T>(path: string, auth: ApiAuth, init?: RequestInit & { need?: Permission[] }): Promise<T> {
+  const { need, ...rest } = init ?? {};
+  if (need) requireAny(auth, need);
   const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    ...rest,
     headers: {
       'Content-Type': 'application/json',
       ...authHeaders(auth),
-      ...(init?.headers as Record<string, string> | undefined),
+      ...(rest.headers as Record<string, string> | undefined),
     },
   });
-  if (!res.ok) {
-    let prob: ProblemJson;
-    try {
-      prob = (await res.json()) as ProblemJson;
-    } catch {
-      prob = {
-        status: res.status,
-        code: `HTTP_${res.status}`,
-        title: res.statusText,
-        detail: `Request failed with HTTP ${res.status}`,
-        traceId: res.headers.get('X-Trace-Id') ?? '',
-        allowedAction: 'Retry the operation or check API server health.',
-      };
-    }
-    throw new ApiProblemError(prob);
-  }
+  if (!res.ok) throw await problemFrom(res);
   return (await res.json()) as T;
 }
 
@@ -86,6 +111,7 @@ export const api = {
 
   createProject: (auth: ApiAuth, payload: { name: string; defaultUnit?: string; projectId?: string }) =>
     reqJson<ProjectItem>('/v1/projects', auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -102,6 +128,7 @@ export const api = {
     },
   ) =>
     reqJson<ArtifactData>(`/v1/projects/${projectId}/artifacts`, auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -110,7 +137,7 @@ export const api = {
     reqJson<{ projectId: string; empty: boolean; artifacts: string[] }>(
       '/v1/projects/seed-demo',
       auth,
-      { method: 'POST', body: JSON.stringify({ empty, projectId }) },
+      { need: ['edit'], method: 'POST', body: JSON.stringify({ empty, projectId }) },
     ),
 
   listArtifacts: (auth: ApiAuth, projectId: string) =>
@@ -145,6 +172,7 @@ export const api = {
       extraHeaders['Idempotency-Key'] = opts.idempotencyKey;
     }
     return reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebuild`, auth, {
+      need: ['edit'],
       method: 'POST',
       headers: extraHeaders,
       body: JSON.stringify({
@@ -163,6 +191,7 @@ export const api = {
 
   rebindPart: (auth: ApiAuth, artifactId: string, featureId: string, newFaceRef: unknown) =>
     reqJson<Record<string, unknown>>(`/v1/parts/${artifactId}/rebind`, auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify({ featureId, newFaceRef }),
     }),
@@ -183,6 +212,7 @@ export const api = {
       confirmedFaceRef: string;
       loops: FaceLoopsData;
     }>(`/v1/parts/${artifactId}/confirm-contour`, auth, {
+      need: ['review'],
       method: 'POST',
       body: JSON.stringify(faceRef ? { faceRef } : {}),
     }),
@@ -196,6 +226,7 @@ export const api = {
     idempotencyKey: string,
   ) =>
     reqJson<Record<string, unknown>>(`/v1/artifacts/${artifactId}/revisions`, auth, {
+      need: ['edit'],
       method: 'POST',
       headers: {
         'If-Match': `"${ifMatchRev}"`,
@@ -213,12 +244,14 @@ export const api = {
 
   addOccurrence: (auth: ApiAuth, asmId: string, payload: { partId: string; partRev: number; transform?: unknown }) =>
     reqJson<OccurrenceItem>(`/v1/assemblies/${asmId}/occurrences`, auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   updateOccurrence: (auth: ApiAuth, asmId: string, occId: string, payload: Record<string, unknown>) =>
     reqJson<OccurrenceItem>(`/v1/assemblies/${asmId}/occurrences/${occId}`, auth, {
+      need: ['edit'],
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
@@ -249,6 +282,7 @@ export const api = {
       circles: Record<string, SketchCircle>;
       profiles: SketchProfile[];
     }>('/v1/sketches/solve', auth, {
+      need: ['read_draft'],
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -257,15 +291,17 @@ export const api = {
 
   proposeTransfer: (auth: ApiAuth, envelope: unknown) =>
     reqJson<TransferItem>('/v1/transfers', auth, {
+      need: ['transfer_propose'],
       method: 'POST',
       body: JSON.stringify(envelope),
     }),
 
   acceptTransfer: (auth: ApiAuth, transferId: string) =>
-    reqJson<TransferItem>(`/v1/transfers/${transferId}/accept`, auth, { method: 'POST' }),
+    reqJson<TransferItem>(`/v1/transfers/${transferId}/accept`, auth, { need: ['transfer_decide'], method: 'POST' }),
 
   transitionStatus: (auth: ApiAuth, artifactId: string, targetStatus: string, reason?: string) =>
     reqJson<Record<string, unknown>>(`/v1/artifacts/${artifactId}/status`, auth, {
+      need: ['edit', 'submit_review', 'review', 'publish'],
       method: 'POST',
       body: JSON.stringify({ targetStatus, reason }),
     }),
@@ -295,6 +331,7 @@ export const api = {
 
   impactDecide: (auth: ApiAuth, artifactId: string, decision: string, reason?: string) =>
     reqJson<Record<string, unknown>>(`/v1/artifacts/${artifactId}/impact/decide`, auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify({ decision, reason }),
     }),
@@ -308,12 +345,13 @@ export const api = {
     edit: { features?: unknown[]; sketches?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
   ) =>
     reqJson<ConflictItem>(`/v1/artifacts/${artifactId}/conflicts`, auth, {
+      need: ['edit'],
       method: 'POST',
       body: JSON.stringify(edit),
     }),
 
   refreshConflict: (auth: ApiAuth, conflictId: string) =>
-    reqJson<ConflictItem>(`/v1/conflicts/${conflictId}/refresh`, auth, { method: 'POST' }),
+    reqJson<ConflictItem>(`/v1/conflicts/${conflictId}/refresh`, auth, { need: ['edit'], method: 'POST' }),
 
   /** Always sends the server state the user actually compared with */
   resolveConflict: (
@@ -327,6 +365,7 @@ export const api = {
       `/v1/conflicts/${conflict.conflictId}/resolve`,
       auth,
       {
+        need: ['edit'],
         method: 'POST',
         headers: {
           'If-Match': `"${conflict.serverRev}"`,
@@ -340,14 +379,12 @@ export const api = {
   listAudit: (auth: ApiAuth) => reqJson<AuditItem[]>('/v1/audit?limit=100', auth),
 
   downloadBinary: async (auth: ApiAuth, path: string, method: 'GET' | 'POST' = 'POST') => {
+    requireAny(auth, ['export']);
     const res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: authHeaders(auth),
     });
-    if (!res.ok) {
-      const prob = (await res.json()) as ProblemJson;
-      throw new ApiProblemError(prob);
-    }
+    if (!res.ok) throw await problemFrom(res);
     const blob = await res.blob();
     const disp = res.headers.get('Content-Disposition') || '';
     const m = disp.match(/filename="([^"]+)"/);

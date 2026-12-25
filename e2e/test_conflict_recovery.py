@@ -79,7 +79,7 @@ class Stand:
         self.proc.terminate()
         self.proc.wait(15)
 
-    def open(self, profile: str = "A", ready: str = "volume-value") -> Page:
+    def open(self, profile: str = "A", ready: str = "volume-value", clock: bool = False) -> Page:
         ctx = self.pw.chromium.launch_persistent_context(
             str(self.tmp / f"profile_{profile}"),
             executable_path=CHROME,
@@ -92,17 +92,21 @@ class Stand:
         page = ctx.pages[0]
         page.on("pageerror", lambda e: self.page_errors.append(str(e)))
         page.on("response", lambda r: self.server_errors.append(f"{r.status} {r.url}") if r.status >= 500 else None)
+        if clock:
+            page.clock.install()
         page.goto(self.url)
         expect(page.get_by_test_id(ready)).to_be_visible()
         page.wait_for_load_state("networkidle")
+        if clock:  # from here on time passes only when the test says so, however slow the machine is
+            page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))  # seconds
         return page
 
-    def restart(self, page: Page, ready: str = "volume-value") -> Page:
+    def restart(self, page: Page, ready: str = "volume-value", clock: bool = False) -> Page:
         page.context.close()
         self.contexts.remove(page.context)
         self.stop_server()
         self.start_server()
-        return self.open(ready=ready)
+        return self.open(ready=ready, clock=clock)
 
     def api(self, path: str, body: Any = None, user: str = "usr_b", role: str = "editor", **headers: str) -> Any:
         req = urllib.request.Request(

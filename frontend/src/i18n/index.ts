@@ -37,7 +37,20 @@ export interface ConflictDict {
   fields: Record<string, string>;
 }
 
+/** Edits waiting in the queue */
+export interface RetryDict {
+  next: string;
+  serverPause: string;
+  inOrder: string;
+  session: string;
+  gaveUp: string;
+  kept: string;
+  notStarted: string;
+  role: string;
+}
+
 export interface Dict {
+  retry: RetryDict;
   appSubtitle: string;
   modeSolid: string;
   modeSketch: string;
@@ -184,6 +197,16 @@ export const RU: Dict = {
   impactTitle: 'Проверка влияния новой ревизии (REV-03)',
   conflictTitle: 'Конфликт версий (SYNC-13)',
   lwwForbiddenNote: 'Перезапись последней записью (LWW) для модели, состава и контура запрещена.',
+  retry: {
+    next: 'Следующая попытка',
+    serverPause: 'Сервер попросил подождать до',
+    inOrder: 'Ждёт своей очереди',
+    session: 'Сеанс закончился. Отправка продолжится после нового входа этого же пользователя.',
+    gaveUp: 'Сервер несколько раз ответил ошибкой, автоматические повторы остановлены.',
+    kept: 'Правка сохранена в очереди. Повтор не применит её дважды.',
+    notStarted: 'Ничего не изменено и не отправлено.',
+    role: 'Выберите роль с правом изменения. Правки в очереди сохранены и ждут.',
+  },
   conflict: {
     none: 'Открытых конфликтов нет',
     author: 'Автор правки',
@@ -308,6 +331,16 @@ export const KK: Dict = {
   impactTitle: 'Жаңа нұсқаның әсерін тексеру (REV-03)',
   conflictTitle: 'Нұсқалар қақтығысы (SYNC-13)',
   lwwForbiddenNote: 'Соңғы жазбамен қайта жазуға (LWW) тыйым салынған.',
+  retry: {
+    next: 'Келесі әрекет',
+    serverPause: 'Сервер мына уақытқа дейін күтуді сұрады',
+    inOrder: 'Өз кезегін күтуде',
+    session: 'Сеанс аяқталды. Осы пайдаланушы қайта кіргеннен кейін жіберу жалғасады.',
+    gaveUp: 'Сервер бірнеше рет қате қайтарды, автоматты қайталау тоқтатылды.',
+    kept: 'Түзету кезекте сақталды. Қайталау оны екі рет қолданбайды.',
+    notStarted: 'Ештеңе өзгертілген жоқ және жіберілген жоқ.',
+    role: 'Өзгерту құқығы бар рөлді таңдаңыз. Кезектегі түзетулер сақталған және күтуде.',
+  },
   conflict: {
     none: 'Ашық қақтығыс жоқ',
     author: 'Түзету авторы',
@@ -432,6 +465,16 @@ export const EN: Dict = {
   impactTitle: 'Revision Impact Review (REV-03)',
   conflictTitle: 'Version Conflict (SYNC-13)',
   lwwForbiddenNote: 'Last-write-wins (LWW) auto-resolution is forbidden for model, BOM, and contour.',
+  retry: {
+    next: 'Next attempt',
+    serverPause: 'The server asked to wait until',
+    inOrder: 'Waiting for its turn',
+    session: 'The session has ended. Sending continues after the same user signs in again.',
+    gaveUp: 'The server answered with an error several times, automatic attempts have stopped.',
+    kept: 'The edit is kept in the queue. Repeating it does not apply it twice.',
+    notStarted: 'Nothing was changed or sent.',
+    role: 'Choose a role that may edit. Queued edits are kept and waiting.',
+  },
   conflict: {
     none: 'No open conflicts',
     author: 'Edited by',
