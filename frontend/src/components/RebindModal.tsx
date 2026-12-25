@@ -1,21 +1,29 @@
 import { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import type { Dict } from '../i18n';
-import type { RebuildDiagnostic, TopoRef } from '../lib/types';
+import { faceText, type Dict, type Locale } from '../i18n';
+import type { LengthUnit } from '../lib/faceSelection';
+import type { FaceSummary, RebuildDiagnostic, TopoRef } from '../lib/types';
 
 interface RebindModalProps {
   diagnostic: RebuildDiagnostic;
-  availableFaces: TopoRef[];
+  availableFaces: FaceSummary[];
+  units: LengthUnit;
+  locale: Locale;
   dict: Dict;
   onClose: () => void;
   onConfirm: (featureId: string, faceRef: TopoRef) => void;
 }
 
-export function RebindModal({ diagnostic, availableFaces, dict, onClose, onConfirm }: RebindModalProps) {
+export function RebindModal({ diagnostic, availableFaces, units, locale, dict, onClose, onConfirm }: RebindModalProps) {
   const candidates = (diagnostic.candidateRefs && diagnostic.candidateRefs.length > 0)
     ? diagnostic.candidateRefs
-    : availableFaces;
-  const [chosen, setChosen] = useState<string>(candidates[0]?.canonical ?? '');
+    : availableFaces.map((f) => f.topoRef);
+  // Nothing is chosen for the person
+  const [chosen, setChosen] = useState<string>('');
+  const place = (canonical: string) => {
+    const face = availableFaces.find((f) => f.topoRef.canonical === canonical);
+    return face ? faceText(face, units, locale, dict) : '';
+  };
 
   const handleConfirm = () => {
     const target = candidates.find((c) => c.canonical === chosen);
@@ -41,7 +49,7 @@ export function RebindModal({ diagnostic, availableFaces, dict, onClose, onConfi
                 checked={chosen === c.canonical}
                 onChange={() => setChosen(c.canonical)}
               />
-              <span className="os-mono">{c.canonical}</span>
+              <span className="os-mono">{c.canonical} <span className="os-face-place">{place(c.canonical)}</span></span>
             </label>
           ))}
         </div>

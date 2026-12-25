@@ -15,11 +15,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Dict, Locale } from '../i18n';
-import { formatDateAlmaty, formatLocaleNumber } from '../i18n';
+import { faceText, formatDateAlmaty, formatLocaleNumber } from '../i18n';
+import { confirmedFace, contourIsCurrent, type LengthUnit } from '../lib/faceSelection';
 import type {
   ArtifactData,
   AuditItem,
   BomLine,
+  FaceSummary,
   FeatureItem,
   OccurrenceItem,
   TransferItem,
@@ -37,7 +39,9 @@ interface InspectorPanelProps {
   artifact: ArtifactData | null;
   allParts: ArtifactData[];
   selectedFeature: FeatureItem | null;
-  selectedFaceRef: string | null;
+  units: LengthUnit;
+  pickedFace: FaceSummary | null;
+  hintFace: FaceSummary | null;
   occurrences: OccurrenceItem[];
   bomLines: BomLine[];
   transfers: TransferItem[];
@@ -71,7 +75,9 @@ export function InspectorPanel(props: InspectorPanelProps) {
     artifact,
     allParts,
     selectedFeature,
-    selectedFaceRef,
+    units,
+    pickedFace,
+    hintFace,
     occurrences,
     bomLines,
     transfers,
@@ -97,12 +103,9 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const [occPartId, setOccPartId] = useState('');
   const [occPartRev, setOccPartRev] = useState('1');
 
-  const faceInfo = artifact?.metrics?.faces?.find((f) => f.topoRef.canonical === selectedFaceRef);
-  const contourValid =
-    !artifact?.isStale &&
-    !!artifact?.confirmedContourHash &&
-    artifact.confirmedContourHash === artifact.geometryHash &&
-    !artifact.releaseBlocked;
+  const faceInfo = pickedFace ?? hintFace;
+  const contourValid = contourIsCurrent(artifact);
+  const dxfFace = pickedFace ?? confirmedFace(artifact);
   const isImmutable = !!artifact && IMMUTABLE_STATUSES.has(artifact.status);
 
   const handleAddFeatureClick = () => {
@@ -129,11 +132,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
     } else if (newKind === 'fillet') {
       parameters = { radius: Math.max(0.5, Number(newR) || 1) };
     } else if (newKind === 'chamfer') {
-      const f = artifact?.metrics?.faces?.find((x) => x.topoRef.canonical === selectedFaceRef);
-      parameters = {
-        distance: Math.max(0.5, dist),
-        targetFaceRef: f?.topoRef ?? { featureId: 'f_base', localKey: 'top', entityType: 'face' },
-      };
+      if (!pickedFace) return; // the button is disabled then
+      parameters = { distance: Math.max(0.5, dist), targetFaceRef: pickedFace.topoRef };
     }
     props.onAddFeature({
       featureId: fid,
@@ -224,7 +224,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
               </div>
               {artifact?.confirmedContourData && (
                 <div style={{ marginTop: 6, fontSize: 10, color: 'var(--ok)' }}>
-                  Verified: {artifact.confirmedContourData.thicknessMm} mm • {artifact.confirmedContourData.loopCount} loops ({artifact.confirmedContourData.units})
+                  {artifact.confirmedContourFaceRef} • {artifact.confirmedContourData.thicknessMm} mm • {artifact.confirmedContourData.loopCount} loops ({artifact.confirmedContourData.units})
                 </div>
               )}
             </div>
@@ -337,7 +337,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   {newKind === 'cut' && (
                     <label style={{ fontSize: 11 }}><input type="checkbox" checked={newThrough} onChange={(e) => setNewThrough(e.target.checked)} /> Through</label>
                   )}
-                  <button className="btn btn-primary btn-sm" disabled={isImmutable} onClick={handleAddFeatureClick}>
+                  <button className="btn btn-primary btn-sm" disabled={isImmutable || (newKind === 'chamfer' && !pickedFace)} title={newKind === 'chamfer' && !pickedFace ? dict.face.pickFirst : undefined} onClick={handleAddFeatureClick}>
                     <Plus size={12} /> Add
                   </button>
                 </div>
@@ -353,9 +353,20 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   </span>
                 )}
               </div>
-              <div className="os-kv-grid">
+              <p data-testid="face-choice" style={{ margin: '0 0 6px', fontSize: 11, fontWeight: pickedFace ? 600 : 400, color: pickedFace ? 'var(--ok)' : 'var(--warn)' }}>
+                {pickedFace ? dict.face.picked : `${dict.face.notPicked}. ${dict.face.pickFirst}`}
+              </p>
+              <div className="os-kv-grid" style={pickedFace ? undefined : { opacity: 0.6 }}>
                 <span className="os-kv-key">TopoRef</span>
-                <span className="os-mono" style={{ fontSize: 10 }}>{selectedFaceRef ?? '—'}</span>
+                <span className="os-mono" style={{ fontSize: 10 }}>{faceInfo?.topoRef.canonical ?? '—'}</span>
+                <span className="os-kv-key">{dict.face.operation}</span>
+                <span className="os-mono">
+                  {faceInfo
+                    ? `${faceInfo.topoRef.featureId} (${artifact?.snapshot.features?.find((f) => f.featureId === faceInfo.topoRef.featureId)?.kind ?? '?'})`
+                    : '—'}
+                </span>
+                <span className="os-kv-key">{dict.face.position}</span>
+                <span className="os-mono">{faceInfo ? faceText(faceInfo, units, locale, dict) : '—'}</span>
                 <span className="os-kv-key">{dict.labelLoops}</span>
                 <span className="os-mono">{faceInfo?.loopCount ?? '—'}</span>
                 <span className="os-kv-key">{dict.labelSurface}</span>
@@ -386,6 +397,9 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   <Download size={12} /> {dict.btnExportDxf}
                 </button>
               </div>
+              <p data-testid="dxf-face" className="os-mono" style={{ margin: '6px 0 0', fontSize: 10 }}>
+                DXF: {dxfFace ? `${dxfFace.topoRef.canonical}, ${faceText(dxfFace, units, locale, dict)} (${pickedFace ? dict.face.picked : dict.face.byContour})` : dict.face.notPicked}
+              </p>
             </div>
           </>
         )}

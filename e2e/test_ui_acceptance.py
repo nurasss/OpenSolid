@@ -154,6 +154,7 @@ def main() -> None:
             # 4. Real X32 12 mm contour confirm (on Part tab) & propose transfer (on Routes tab)
             page.locator('#tab-props').click()
             page.wait_for_timeout(300)
+            page.locator('[data-face="f_base:face:top"]').click()  # nothing is confirmed without a selected face
             page.locator("button", has_text="Confirm").first.click()
             page.wait_for_timeout(700)
             page.locator('#tab-routes').click()

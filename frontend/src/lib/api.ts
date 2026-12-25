@@ -15,6 +15,7 @@ import type {
   SketchPoint,
   SketchProfile,
   TransferItem,
+  TopoRef,
 } from './types';
 
 export interface ApiAuth {
@@ -204,7 +205,8 @@ export const api = {
     return reqJson<FaceLoopsData>(`/v1/parts/${artifactId}/face-loops${q ? `?${q}` : ''}`, auth);
   },
 
-  confirmContour: (auth: ApiAuth, artifactId: string, faceRef?: unknown) =>
+  // The server would choose a face for an empty request, so the face is not optional here
+  confirmContour: (auth: ApiAuth, artifactId: string, faceRef: TopoRef) =>
     reqJson<{
       artifactId: string;
       rev: number;
@@ -214,7 +216,7 @@ export const api = {
     }>(`/v1/parts/${artifactId}/confirm-contour`, auth, {
       need: ['review'],
       method: 'POST',
-      body: JSON.stringify(faceRef ? { faceRef } : {}),
+      body: JSON.stringify({ faceRef }),
     }),
 
   createRevision: (
@@ -388,6 +390,7 @@ export const api = {
     const blob = await res.blob();
     const disp = res.headers.get('Content-Disposition') || '';
     const m = disp.match(/filename="([^"]+)"/);
-    return { blob, filename: m ? m[1] : 'export.bin' };
+    const face = res.headers.get('X-Face-Ref');
+    return { blob, filename: m ? m[1] : 'export.bin', faceRef: face ? decodeURIComponent(face) : null };
   },
 };

@@ -13,9 +13,19 @@ import {
   Scissors,
   Wifi,
 } from 'lucide-react';
-import { DICTS, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
+import { DICTS, faceText, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
 import type { Snapshot } from './lib/conflictMerge';
+import {
+  confirmedFace,
+  faceForDxf,
+  facesToChoose,
+  hintFace,
+  pickedFace,
+  pickFace,
+  shownGeometry,
+  type FacePick,
+} from './lib/faceSelection';
 import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { can } from './lib/permissions';
@@ -88,7 +98,8 @@ function Workspace({ session }: { session: Session | null }) {
   const [part, setPart] = useState<ArtifactData | null>(null);
   const [asm, setAsm] = useState<ArtifactData | null>(null);
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
-  const [selectedFaceRef, setSelectedFaceRef] = useState<string | null>(null);
+  // What a person has picked. A highlighted face without a pick is a hint and is never sent
+  const [facePick, setFacePick] = useState<FacePick | null>(null);
   const [occurrences, setOccurrences] = useState<OccurrenceItem[]>([]);
   const [bomLines, setBomLines] = useState<BomLine[]>([]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
@@ -189,6 +200,15 @@ function Workspace({ session }: { session: Session | null }) {
     void refreshConflicts();
   }, [refreshConflicts]);
 
+  const partRef = useRef<ArtifactData | null>(null);
+  partRef.current = part;
+  const geometryKey = part ? shownGeometry(part) : '';
+  // Another part, project, revision or geometry on the screen: the person has not seen its faces yet
+  useEffect(() => setFacePick(null), [geometryKey]);
+  const handlePickFace = useCallback((canonical: string) => setFacePick(pickFace(partRef.current, canonical)), []);
+  const picked = pickedFace(part, facePick);
+  const hint = picked ? null : hintFace(part);
+
   // The latest choice of the user. A background refresh repeats it and never brings back an older one.
   const wanted = useRef({ project: '', part: '', asm: '' });
   const stateRequest = useRef(0);
@@ -196,6 +216,9 @@ function Workspace({ session }: { session: Session | null }) {
     async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
       const request = ++stateRequest.current;
       const outdated = () => request !== stateRequest.current;
+      if ((preferPartId && preferPartId !== partRef.current?.artifactId) || (targetProjectId && targetProjectId !== partRef.current?.projectId)) {
+        setFacePick(null);
+      }
       wanted.current = {
         project: targetProjectId ?? wanted.current.project,
         part: preferPartId ?? wanted.current.part,
@@ -237,21 +260,10 @@ function Workspace({ session }: { session: Session | null }) {
           setRevisions(rData);
           const feats = pData.snapshot?.features || [];
           setSelectedFeatureId((prev) => (prev && feats.some((f) => f.featureId === prev) ? prev : feats[0]?.featureId || null));
-          if (pData.metrics?.faces?.length) {
-            const top = pData.metrics.faces.find((f) => f.isPlanar && f.normal[2] > 0.99);
-            setSelectedFaceRef((prev) =>
-              prev && pData.metrics.faces.some((f) => f.topoRef.canonical === prev)
-                ? prev
-                : (top ? top.topoRef.canonical : pData.metrics.faces[0].topoRef.canonical),
-            );
-          } else {
-            setSelectedFaceRef(null);
-          }
         } else {
           setPart(null);
           setRevisions([]);
           setSelectedFeatureId(null);
-          setSelectedFaceRef(null);
         }
 
         if (selAsmId) {
@@ -663,25 +675,48 @@ function Workspace({ session }: { session: Session | null }) {
     }
   };
 
-  const handleConfirmContour = useCallback(async () => {
+  // The part on the screen may already be the previous one while the next is loading
+  const askForFace = () => setErrorBanner({ cause: dict.face.notPicked, safety: '—', next: dict.face.pickFirst });
+  const shownIsWanted = () =>
+    part !== null && wanted.current.part === part.artifactId && wanted.current.project === part.projectId;
+
+  const handleConfirmContour = async () => {
     if (!part) return;
+    if (!picked || !shownIsWanted()) {
+      askForFace();
+      return;
+    }
     try {
-      const f = part.metrics.faces.find((x) => x.topoRef.canonical === selectedFaceRef);
-      const res = await api.confirmContour(auth, part.artifactId, f?.topoRef);
-      await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`${dict.contourConfirmed}: ${res.loops.loopCount} loops, ${res.loops.thicknessMm} mm`);
+      const res = await api.confirmContour(auth, part.artifactId, picked.topoRef);
+      // Somebody may have moved on to another part meanwhile: a late answer must not bring this one back
+      if (shownIsWanted()) await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`${dict.contourConfirmed}: ${part.artifactId}, ${res.confirmedFaceRef}, ${res.loops.loopCount} loops, ${res.loops.thicknessMm} mm`);
     } catch (err) {
       handleProblem(err);
     }
-  }, [part, selectedFaceRef, auth, projectId, refreshProjectState, dict.contourConfirmed, handleProblem]);
+  };
 
   const handleExportFormat = async (fmt: 'step' | 'stl' | 'dxf') => {
     if (!part) return;
+    const face = fmt === 'dxf' ? faceForDxf(part, facePick) : null;
+    if (fmt === 'dxf' && (!face || !shownIsWanted())) {
+      askForFace();
+      return;
+    }
     try {
-      const q = fmt === 'dxf' && selectedFaceRef ? `?face_ref=${encodeURIComponent(selectedFaceRef)}` : '';
-      const { blob, filename } = await api.downloadBinary(auth, `/v1/parts/${part.artifactId}/export/${fmt}${q}`);
+      const q = face ? `?face_ref=${encodeURIComponent(face.topoRef.canonical)}` : '';
+      const { blob, filename, faceRef } = await api.downloadBinary(auth, `/v1/parts/${part.artifactId}/export/${fmt}${q}`);
+      if (face) {
+        // The request names the face only. If the part was edited meanwhile, the name may be another face
+        const now = await api.getArtifact(auth, part.artifactId);
+        if (shownGeometry(now) !== shownGeometry(part) || (faceRef !== null && faceRef !== face.topoRef.canonical)) {
+          if (shownIsWanted()) await refreshProjectState(projectId, part.artifactId);
+          setErrorBanner({ cause: dict.face.changed, safety: '—', next: dict.face.changedNext });
+          return;
+        }
+      }
       downloadBlob(blob, filename);
-      setLastMsg(`Exported ${filename}`);
+      setLastMsg(`Exported ${filename}${face ? ` (${face.topoRef.canonical})` : ''}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -719,10 +754,15 @@ function Workspace({ session }: { session: Session | null }) {
     try {
       let env: unknown;
       if (routeId === 'X32') {
+        const contourFace = confirmedFace(part);
+        if (!contourFace || !shownIsWanted()) {
+          setErrorBanner({ cause: dict.face.noContour, safety: '—', next: dict.face.noContourNext });
+          return;
+        }
         const realLoops = await api.getFaceLoops(
           auth,
           part.artifactId,
-          part.confirmedContourFaceRef || selectedFaceRef,
+          contourFace.topoRef.canonical,
           part.rev || part.currentRev,
         );
         env = {
@@ -808,7 +848,6 @@ function Workspace({ session }: { session: Session | null }) {
     part?.snapshot?.features?.[0] ||
     null;
 
-  const topFace = part?.metrics?.faces?.find((f) => f.isPlanar && f.normal[2] > 0.99);
   const volumeDisplay = useMemo(() => {
     const v = part?.metrics?.volumeMm3 ?? 0;
     const factor = units === 'cm' ? 0.001 : units === 'm' ? 1e-9 : 1;
@@ -1001,25 +1040,35 @@ function Workspace({ session }: { session: Session | null }) {
 
                 <div className="os-tree-group-label">{dict.treeFaces}</div>
                 <ul className="os-tree" role="tree" aria-label={dict.treeFaces}>
-                  {(part.metrics?.faces || []).slice(0, 8).map((f) => (
-                    <li
-                      key={f.topoRef.canonical}
-                      role="treeitem"
-                      tabIndex={0}
-                      aria-selected={selectedFaceRef === f.topoRef.canonical}
-                      className="os-tree-item"
-                      onClick={() => setSelectedFaceRef(f.topoRef.canonical)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedFaceRef(f.topoRef.canonical);
-                        }
-                      }}
-                    >
-                      <span className="os-tree-label os-mono" style={{ fontSize: 11 }}>{f.topoRef.localKey}</span>
-                      <span className="badge badge-neutral">{f.loopCount} L</span>
-                    </li>
-                  ))}
+                  {facesToChoose(part).map((f) => {
+                    const isPicked = picked?.topoRef.canonical === f.topoRef.canonical;
+                    const isHint = hint?.topoRef.canonical === f.topoRef.canonical;
+                    return (
+                      <li
+                        key={f.topoRef.canonical}
+                        role="treeitem"
+                        tabIndex={0}
+                        aria-selected={isPicked}
+                        className={`os-tree-item${isHint ? ' os-tree-item-hint' : ''}`}
+                        title={f.topoRef.canonical}
+                        data-face={f.topoRef.canonical}
+                        onClick={() => handlePickFace(f.topoRef.canonical)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handlePickFace(f.topoRef.canonical);
+                          }
+                        }}
+                      >
+                        <span className="os-tree-label os-mono" style={{ fontSize: 11 }}>
+                          {f.topoRef.featureId} · {f.topoRef.localKey}
+                          <span className="os-face-place">{faceText(f, units, locale, dict)}</span>
+                        </span>
+                        {isHint && <span className="badge badge-neutral">{dict.face.hint}</span>}
+                        <span className="badge badge-neutral">{f.loopCount} L</span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}
@@ -1094,7 +1143,7 @@ function Workspace({ session }: { session: Session | null }) {
                 </div>
                 <div className="os-metric">
                   <span className="os-metric-label">{dict.labelLoops}</span>
-                  <span className="os-metric-val" data-testid="loops-value">{topFace?.loopCount ?? 0}</span>
+                  <span className="os-metric-val" data-testid="loops-value">{(picked ?? hint)?.loopCount ?? 0}</span>
                 </div>
                 <div className="os-metric">
                   <span className="os-metric-label">{dict.labelSolids}</span>
@@ -1142,8 +1191,9 @@ function Workspace({ session }: { session: Session | null }) {
 
               <Viewport3D
                 mesh={part?.mesh}
-                selectedFaceRef={selectedFaceRef}
-                onSelectFace={setSelectedFaceRef}
+                selectedFaceRef={picked?.topoRef.canonical ?? null}
+                hintFaceRef={hint?.topoRef.canonical ?? null}
+                onSelectFace={handlePickFace}
                 sectionEnabled={mode === 'section'}
                 sectionZ={sectionZ}
                 highlightError={Boolean(part?.releaseBlocked)}
@@ -1183,7 +1233,9 @@ function Workspace({ session }: { session: Session | null }) {
           artifact={part}
           allParts={allParts}
           selectedFeature={selectedFeature}
-          selectedFaceRef={selectedFaceRef}
+          units={units}
+          pickedFace={picked}
+          hintFace={hint}
           occurrences={occurrences}
           bomLines={bomLines}
           transfers={transfers}
@@ -1289,7 +1341,9 @@ function Workspace({ session }: { session: Session | null }) {
       {rebindOpen && part?.rebuild?.diagnostics?.[0] && (
         <RebindModal
           diagnostic={part.rebuild.diagnostics[0]}
-          availableFaces={part.metrics.faces.map((f) => f.topoRef)}
+          availableFaces={part.metrics.faces}
+          units={units}
+          locale={locale}
           dict={dict}
           onClose={() => setRebindOpen(false)}
           onConfirm={(fid, ref) => void handleRebindConfirm(fid, ref)}

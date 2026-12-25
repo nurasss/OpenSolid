@@ -1,3 +1,6 @@
+import { facePlace, type LengthUnit } from '../lib/faceSelection';
+import type { FaceSummary } from '../lib/types';
+
 export type Locale = 'ru' | 'kk' | 'en';
 
 export interface ConflictDict {
@@ -49,7 +52,25 @@ export interface RetryDict {
   role: string;
 }
 
+export interface FaceDict {
+  notPicked: string;
+  pickFirst: string;
+  picked: string;
+  hint: string;
+  byContour: string;
+  operation: string;
+  position: string;
+  facesUp: string;
+  facesDown: string;
+  curved: string;
+  changed: string;
+  changedNext: string;
+  noContour: string;
+  noContourNext: string;
+}
+
 export interface Dict {
+  face: FaceDict;
   retry: RetryDict;
   appSubtitle: string;
   modeSolid: string;
@@ -184,6 +205,22 @@ export const RU: Dict = {
   releaseBlocked: 'Выпуск заблокирован',
   contourConfirmed: 'Контур подтверждён',
   contourUnconfirmed: 'Требуется подтверждение',
+  face: {
+    notPicked: 'Грань не выбрана',
+    pickFirst: 'Щёлкните нужную грань на модели или в списке граней, затем повторите. Подсвеченная грань — только подсказка.',
+    picked: 'Выбрана',
+    hint: 'Подсказка',
+    byContour: 'Подтверждённый контур',
+    operation: 'Операция',
+    position: 'Положение',
+    facesUp: 'вверх',
+    facesDown: 'вниз',
+    curved: 'криволинейная',
+    changed: 'Деталь изменилась, пока создавался файл',
+    changedNext: 'Файл не сохранён. Проверьте деталь, выберите грань заново и повторите экспорт.',
+    noContour: 'Контур текущей ревизии не подтверждён',
+    noContourNext: 'Выберите грань, проверьте её и подтвердите контур.',
+  },
   bomNote: 'Скрытие вида не меняет состав. Группировка по артикулу, материалу и ревизии.',
   bomArticle: 'Артикул',
   bomMaterial: 'Материал',
@@ -318,6 +355,22 @@ export const KK: Dict = {
   releaseBlocked: 'Шығарылым бұғатталған',
   contourConfirmed: 'Контур расталды',
   contourUnconfirmed: 'Растау қажет',
+  face: {
+    notPicked: 'Жақ таңдалмаған',
+    pickFirst: 'Модельден немесе жақтар тізімінен қажетті жақты басыңыз, содан кейін қайталаңыз. Бояп көрсетілген жақ — тек нұсқау.',
+    picked: 'Таңдалды',
+    hint: 'Нұсқау',
+    byContour: 'Расталған контур',
+    operation: 'Операция',
+    position: 'Орны',
+    facesUp: 'жоғары',
+    facesDown: 'төмен',
+    curved: 'қисық бет',
+    changed: 'Файл жасалып жатқанда бөлшек өзгерді',
+    changedNext: 'Файл сақталмады. Бөлшекті тексеріп, жақты қайта таңдап, экспортты қайталаңыз.',
+    noContour: 'Ағымдағы ревизияның контуры расталмаған',
+    noContourNext: 'Жақты таңдап, тексеріп, контурды растаңыз.',
+  },
   bomNote: 'Көріністі жасыру құрамды өзгертпейді. Артикул, материал және нұсқа бойынша топтастырылады.',
   bomArticle: 'Артикул',
   bomMaterial: 'Материал',
@@ -452,6 +505,22 @@ export const EN: Dict = {
   releaseBlocked: 'Release Blocked',
   contourConfirmed: 'Contour Confirmed',
   contourUnconfirmed: 'Confirmation Needed',
+  face: {
+    notPicked: 'No face selected',
+    pickFirst: 'Click the face on the model or in the face list, then try again. The highlighted face is only a hint.',
+    picked: 'Selected',
+    hint: 'Hint',
+    byContour: 'Confirmed contour',
+    operation: 'Feature',
+    position: 'Position',
+    facesUp: 'up',
+    facesDown: 'down',
+    curved: 'curved',
+    changed: 'The part changed while the file was being made',
+    changedNext: 'The file was not saved. Check the part, select the face again and repeat the export.',
+    noContour: 'The contour of the present revision is not confirmed',
+    noContourNext: 'Select a face, check it and confirm the contour.',
+  },
   bomNote: 'Hiding views does not change BOM. Grouped by article, material, and revision.',
   bomArticle: 'Article',
   bomMaterial: 'Material',
@@ -571,4 +640,14 @@ export function formatDateAlmaty(isoUtc: string, locale: Locale): string {
     minute: '2-digit',
     second: '2-digit',
   }).format(d);
+}
+
+/** Where a face is and where it looks, so that two faces called `top` can be told apart. */
+export function faceText(face: FaceSummary, unit: LengthUnit, locale: Locale, dict: Dict): string {
+  const place = facePlace(face, unit);
+  const number = (v: number) =>
+    new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'ru-RU', { maximumFractionDigits: unit === 'mm' ? 2 : unit === 'cm' ? 3 : 5 }).format(v);
+  if (!place.side) return `${face.isPlanar ? '' : `${dict.face.curved}, `}(${place.at.map(number).join('; ')}) ${unit}`;
+  const side = place.side === '+z' ? ` ↑ ${dict.face.facesUp}` : place.side === '-z' ? ` ↓ ${dict.face.facesDown}` : ` → ${place.side}`;
+  return `${place.side[1]} = ${number(place.at[0])} ${unit}${side}`;
 }

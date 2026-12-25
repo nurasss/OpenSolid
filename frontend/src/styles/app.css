@@ -249,6 +249,18 @@
   white-space: nowrap;
 }
 
+/* Only points at a face: dashed, never the look of a selected one */
+.os-tree-item-hint {
+  border: 1px dashed var(--border-strong, var(--ink-muted));
+}
+
+.os-face-place {
+  display: block;
+  font-weight: 400;
+  color: var(--ink-secondary);
+  white-space: normal;
+}
+
 /* Status Badges — always icon + text, never color alone (UI-04) */
 .badge {
   display: inline-flex;
