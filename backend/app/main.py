@@ -63,6 +63,7 @@ from app.core.idempotency import (
 from app.core.ratelimit import rate_limiter
 from app.core.upload_limit import UploadLimitMiddleware
 from app.core.security import (
+    ROLES,
     Principal,
     ensure_org_and_user,
     get_principal,
@@ -1890,7 +1891,23 @@ def api_set_membership(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     require_permission(principal, "admin_members")
-    uid = str(payload["userId"])
+    uid, role = payload.get("userId"), payload.get("role")
+    flags = [payload[k] for k in ("canExport", "canRemoteAssist") if k in payload]
+    if (
+        not isinstance(uid, str)
+        or not uid.strip()
+        or not isinstance(role, str)
+        or role not in ROLES
+        or not all(isinstance(flag, bool) for flag in flags)
+    ):
+        raise ProblemError(
+            422,
+            "INVALID_SCHEMA",
+            "Invalid membership",
+            "userId must be a non-empty string, role a known role, canExport and canRemoteAssist booleans.",
+            f"Use one of the roles: {', '.join(sorted(ROLES))}.",
+            trace_id=principal.trace_id,
+        )
     ensure_org_and_user(db, principal.org_id, uid)
     mem = db.execute(
         select(Membership).where(Membership.org_id == principal.org_id, Membership.user_id == uid)
@@ -1899,13 +1916,13 @@ def api_set_membership(
         mem = Membership(
             org_id=principal.org_id,
             user_id=uid,
-            role=str(payload["role"]),
+            role=role,
             can_export=bool(payload.get("canExport", False)),
             can_remote_assist=bool(payload.get("canRemoteAssist", False)),
         )
         db.add(mem)
     else:
-        mem.role = str(payload["role"])
+        mem.role = role
         mem.can_export = bool(payload.get("canExport", mem.can_export))
         mem.can_remote_assist = bool(payload.get("canRemoteAssist", mem.can_remote_assist))
     log_audit(db, principal, "membership.update", "user", uid, meta={"role": mem.role})
