@@ -15,9 +15,10 @@ from threading import Lock
 from typing import Any
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -33,6 +34,7 @@ from app.cad.exchange_io import (
     import_step_and_validate,
 )
 from app.cad.kernel import KernelError, tessellate_body
+from app.cad.sandbox_parser import MAX_FILE_BYTES
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
@@ -59,6 +61,7 @@ from app.core.idempotency import (
     store_idempotency,
 )
 from app.core.ratelimit import rate_limiter
+from app.core.upload_limit import UploadLimitMiddleware
 from app.core.security import (
     Principal,
     ensure_org_and_user,
@@ -141,6 +144,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Largest file the parsers accept; checked again while the request body is received.
+MAX_UPLOAD_BYTES = MAX_FILE_BYTES
+_UPLOAD_PATHS = frozenset({"/v1/exchange/step/validate", "/v1/projects/import-package/validate"})
+
+
+def _save_upload(upload: UploadFile, target: Path) -> None:
+    """Copy an upload to disk in blocks, refusing it as soon as it passes the limit."""
+    size = 0
+    with target.open("wb") as out:
+        while block := upload.file.read(1024 * 1024):
+            size += len(block)
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f"Uploaded file exceeds {MAX_UPLOAD_BYTES} bytes.")
+            out.write(block)
+
+
+# Added first so that CORS and trace headers also cover its refusals.
+app.add_middleware(UploadLimitMiddleware, paths=_UPLOAD_PATHS, max_file_bytes=lambda: MAX_UPLOAD_BYTES)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -705,11 +726,10 @@ async def api_validate_package(
     file: UploadFile = File(...),
     principal: Principal = Depends(get_principal),
 ) -> dict[str, Any]:
-    raw = await file.read()
     with tempfile.TemporaryDirectory() as tmp:
         zp = Path(tmp) / "upload.zip"
-        zp.write_bytes(raw)
-        res = validate_project_package(zp)
+        await run_in_threadpool(_save_upload, file, zp)
+        res = await run_in_threadpool(validate_project_package, zp)
     if not res.get("ok"):
         raise ProblemError(
             422,
@@ -1277,11 +1297,12 @@ async def api_validate_step_upload(
     expected_volume_mm3: float | None = Query(default=None),
     principal: Principal = Depends(get_principal),
 ) -> dict[str, Any]:
-    raw = await file.read()
     with tempfile.TemporaryDirectory() as tmp:
         sp = Path(tmp) / "upload.step"
-        sp.write_bytes(raw)
-        return import_step_and_validate(sp, expected_volume_mm3=expected_volume_mm3, use_sandbox=True)
+        await run_in_threadpool(_save_upload, file, sp)
+        return await run_in_threadpool(
+            import_step_and_validate, sp, expected_volume_mm3=expected_volume_mm3, use_sandbox=True
+        )
 
 
 # ---------------- Assemblies (SLD-F04, F05, F06, Section) ----------------
