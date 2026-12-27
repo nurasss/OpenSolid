@@ -154,6 +154,18 @@ def verify_session_token(token: str) -> tuple[str, str, str] | None:
     return None
 
 
+def rate_limit_key(request: Request) -> str:
+    """Bucket of a request. In server mode nothing the client merely claims can choose it."""
+    if is_local_mode():
+        org = request.headers.get("X-Org-Id", "org_local")
+        return f"{org}:{request.headers.get('X-User-Id', 'anon')}"[:256]
+    token = request.headers.get("X-Session-Token")
+    verified = verify_session_token(token) if token and token not in _REVOKED_TOKENS else None
+    if verified is not None:
+        return f"session:{verified[0]}:{verified[1]}"
+    return f"address:{request.client.host if request.client else 'unknown'}"
+
+
 def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     """Resolve authenticated principal with tenant scope (`org_id`)."""
     trace_id = get_trace_id(request)

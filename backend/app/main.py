@@ -69,6 +69,7 @@ from app.core.security import (
     get_principal,
     is_local_mode,
     make_signed_session_token,
+    rate_limit_key,
     require_permission,
     revoke_session_token,
     validate_server_config,
@@ -180,10 +181,8 @@ async def trace_and_ratelimit_middleware(request: Request, call_next):
     trace_id = request.headers.get("X-Trace-Id") or f"tr-{uuid.uuid4().hex[:12]}"
     request.state.trace_id = trace_id
     if request.url.path.startswith("/v1/") and os.environ.get("OPENSOLID_RATE_LIMIT_ENABLED", "true").lower() == "true":
-        org_key = request.headers.get("X-Org-Id", "org_local")
-        actor_key = request.headers.get("X-User-Id", "anon")
         try:
-            rate_limiter.check(f"{org_key}:{actor_key}", trace_id)
+            rate_limiter.check(rate_limit_key(request), trace_id)
         except ProblemError as exc:
             return JSONResponse(
                 status_code=exc.status,
