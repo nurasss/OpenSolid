@@ -20,6 +20,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, Request
 from sqlalchemy import select
@@ -48,6 +49,10 @@ ROLE_PERMISSIONS: Final[dict[str, frozenset[str]]] = {
 }
 
 _DEFAULT_DEV_SECRET = "opensolid-local-dev-key-change-in-prod"
+# Values that appear in this repository: anyone can read them, so the server refuses them.
+_PUBLISHED_SECRETS: Final[frozenset[str]] = frozenset(
+    {_DEFAULT_DEV_SECRET, "change-this-in-production", "strong-secret", "opensolid_change_me"}
+)
 DEFAULT_TOKEN_TTL_SECONDS = 8 * 3600
 _REVOKED_TOKENS: set[str] = set()
 
@@ -55,7 +60,7 @@ _REVOKED_TOKENS: set[str] = set()
 def _signing_key() -> str:
     secret = os.environ.get("OPENSOLID_SESSION_SECRET")
     if not is_local_mode():
-        if not secret or secret == _DEFAULT_DEV_SECRET or len(secret) < 16:
+        if not secret or secret in _PUBLISHED_SECRETS or len(secret) < 16:
             raise RuntimeError(
                 "Server mode (OPENSOLID_LOCAL_MODE=false) requires a non-default "
                 "OPENSOLID_SESSION_SECRET (>= 16 chars)."
@@ -68,6 +73,19 @@ def validate_server_config() -> None:
     """Validate mandatory configuration on startup in server mode (AUTH-03)."""
     if not is_local_mode():
         _ = _signing_key()
+        validate_database_password()
+
+
+def validate_database_password() -> None:
+    """Server mode refuses a database password published in this repository (API and worker)."""
+    if is_local_mode():
+        return
+    password = urlsplit(os.environ.get("DATABASE_URL", "")).password
+    if password is not None and unquote(password) in _PUBLISHED_SECRETS:
+        raise RuntimeError(
+            "Server mode refuses a published password in DATABASE_URL. "
+            "Set your own POSTGRES_PASSWORD and change it in the database (ALTER ROLE)."
+        )
 
 
 def revoke_session_token(token: str) -> None:

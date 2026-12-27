@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: opensolid
       POSTGRES_USER: opensolid
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opensolid_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set your own POSTGRES_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,10 +18,10 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:-opensolid_change_me}@postgres:5432/opensolid
+      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:?set your own POSTGRES_PASSWORD}@postgres:5432/opensolid
       OPENSOLID_DATA_DIR: /data
       OPENSOLID_LOCAL_MODE: "false"
-      OPENSOLID_SESSION_SECRET: ${OPENSOLID_SESSION_SECRET:-change-this-in-production}
+      OPENSOLID_SESSION_SECRET: ${OPENSOLID_SESSION_SECRET:?set your own OPENSOLID_SESSION_SECRET (16+ chars)}
     volumes:
       - opensolid_data:/data
     depends_on:
@@ -36,7 +36,7 @@ services:
       dockerfile: backend/Dockerfile
     command: ["python", "-m", "app.worker"]
     environment:
-      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:-opensolid_change_me}@postgres:5432/opensolid
+      DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:?set your own POSTGRES_PASSWORD}@postgres:5432/opensolid
       OPENSOLID_DATA_DIR: /data
     volumes:
       - opensolid_data:/data
