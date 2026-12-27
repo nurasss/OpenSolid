@@ -13,18 +13,20 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.cad.rebuild_engine import Feature, rebuild_part
 from app.core.security import Principal, is_local_mode, validate_database_password
 from app.db.models import Artifact, Job, Membership, Operation, Revision, User
-from app.db.session import SessionLocal
+from app.db import session as db_sess
 from app.services.revision_service import (
     ConcurrentWriteError,
     commit_revision_transaction,
@@ -210,6 +212,35 @@ def _fail_operation(
     db.commit()
 
 
+class _LeaseHeartbeat:
+    """Extends the lease of a running job from its own session until the work is done."""
+
+    def __init__(self, bind: Any, job_id: str, worker_id: str) -> None:
+        self._bind, self._job_id, self._worker_id = bind, job_id, worker_id
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"lease-{job_id}", daemon=True)
+
+    def __enter__(self) -> None:
+        self._thread.start()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._done.set()
+        self._thread.join(timeout=10)
+
+    def _run(self) -> None:
+        while not self._done.wait(DEFAULT_LEASE_SECONDS / 3):
+            try:
+                with Session(bind=self._bind) as db:
+                    db.execute(
+                        update(Job)
+                        .where(Job.job_id == self._job_id, Job.worker_id == self._worker_id, Job.status == "running")
+                        .values(lease_until=_utcnow() + timedelta(seconds=DEFAULT_LEASE_SECONDS))
+                    )
+                    db.commit()
+            except Exception:
+                logger.warning("Could not renew the lease of job %s", self._job_id, exc_info=True)
+
+
 def process_one_job(
     db: Session,
     org_id: str | None = None,
@@ -220,7 +251,11 @@ def process_one_job(
     job = _claim_next_job(db, wid, org_id=org_id)
     if job is None:
         return False
+    with _LeaseHeartbeat(db.get_bind(), job.job_id, wid):
+        return _process_claimed_job(db, job, wid)
 
+
+def _process_claimed_job(db: Session, job: Job, wid: str) -> bool:
     op = db.get(Operation, job.operation_id)
     if job.cancel_requested or (op and op.cancel_requested):
         job.status = "canceled"
@@ -412,6 +447,10 @@ def process_one_job(
             op.progress_pct = 100
             op.result = result
         db.commit()
+    except OperationalError:
+        # The database is unavailable or busy, the job itself did not fail: the lease returns it to the queue.
+        db.rollback()
+        raise
     except Exception as exc:
         logger.exception("Job %s failed", job.job_id)
         db.rollback()
@@ -426,10 +465,18 @@ def run_worker_loop(poll_interval_s: float = 0.5) -> None:
     validate_database_password()
     wid = f"worker-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     logger.info("OpenSolid background worker %s started (poll=%.2fs)", wid, poll_interval_s)
+    pause = poll_interval_s
     while True:
-        with SessionLocal() as db:
-            recover_expired_leases(db)
-            did_work = process_one_job(db, worker_id=wid)
+        try:
+            with db_sess.SessionLocal() as db:
+                recover_expired_leases(db)
+                did_work = process_one_job(db, worker_id=wid)
+        except Exception:
+            pause = min(max(pause, 0.5) * 2, 30.0)
+            logger.exception("Worker cycle failed, next attempt in %.0f s", pause)
+            time.sleep(pause)
+            continue
+        pause = poll_interval_s
         if not did_work:
             time.sleep(poll_interval_s)
 
