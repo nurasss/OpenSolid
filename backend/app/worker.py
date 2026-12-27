@@ -25,8 +25,8 @@ from sqlalchemy.orm import Session
 
 from app.cad.rebuild_engine import Feature, rebuild_part
 from app.core.security import Principal, is_local_mode, validate_database_password
-from app.db.models import Artifact, Job, Membership, Operation, Revision, User
 from app.db import session as db_sess
+from app.db.models import Artifact, Job, Membership, Operation, Revision, User
 from app.services.revision_service import (
     ConcurrentWriteError,
     commit_revision_transaction,

@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -34,13 +34,13 @@ from app.cad.exchange_io import (
     import_step_and_validate,
 )
 from app.cad.kernel import KernelError, tessellate_body
-from app.cad.sandbox_parser import MAX_FILE_BYTES
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
     rebind_feature_reference,
     rebuild_part,
 )
+from app.cad.sandbox_parser import MAX_FILE_BYTES
 from app.cad.section_engine import compute_assembly_section
 from app.cad.sketch_solver import (
     Circle2D,
@@ -61,7 +61,6 @@ from app.core.idempotency import (
     store_idempotency,
 )
 from app.core.ratelimit import rate_limiter
-from app.core.upload_limit import UploadLimitMiddleware
 from app.core.security import (
     ROLES,
     Principal,
@@ -74,6 +73,7 @@ from app.core.security import (
     revoke_session_token,
     validate_server_config,
 )
+from app.core.upload_limit import UploadLimitMiddleware
 from app.db import session as db_sess
 from app.db.models import (
     Artifact,
