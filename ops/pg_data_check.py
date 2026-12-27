@@ -3,7 +3,8 @@
 Standard library only, no server: the input is the SQL text that pg_restore makes of the archive.
 - Keys: rows that violate a PRIMARY KEY, UNIQUE or FOREIGN KEY of the archive itself. pg_dump copies such rows
   without a word, and pg_restore then fails on the constraint.
-- Counters: the sequence behind every automatic number of the released schema must have a free next value.
+- Counters: the sequence behind every automatic number of the released schema must be able to give out at least MIN_LEFT
+  different free numbers and must not come back to a used one, also not after CYCLE.
 Whatever cannot be decided from the text goes to `unproven`, it is never silently taken as good.
 Messages contain names and numbers of rows, never stored values.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
@@ -26,7 +28,8 @@ _EXACT = re.compile(
 )
 _LIMITS = {"smallint": 2**15 - 1, "integer": 2**31 - 1, "bigint": 2**63 - 1}
 _NEXTVAL = rf"nextval\(({LITERAL})::regclass\)"
-FEW_LEFT = 1000  # one export or revision takes several numbers of audit_logs
+MIN_LEFT = 2  # numbers every column must still get, fewer is a failure
+FEW_LEFT = 1000  # fewer is worth a note: one export or revision takes several numbers of audit_logs
 BATCH = 5000
 
 Key = tuple[Table, tuple[str, ...]]  # table, columns
@@ -60,16 +63,35 @@ class Sequence:
         # Without its SEQUENCE SET entry a restored sequence begins from START
         return cls(kind, start, step, low, high, bool(re.search(r"(?<!NO )\bCYCLE\b", text)), last=start)
 
-    def following(self, column_kind: str) -> tuple[int, int] | None:
-        """(next value, last value before the end or the wrap), None if the next write fails."""
+    def laps(self, column_kind: str) -> list[tuple[int, int]]:
+        """Numbers that will be given out, as (first, last) with the step between them: to the end, then after CYCLE.
+
+        Stops where a write fails (the end of the sequence or of the column type) or the sequence repeats its own numbers.
+        """
         limit = _LIMITS.get(column_kind, _LIMITS["bigint"])
+        up = self.step > 0
+        bound, wrap = (self.high, self.low) if up else (self.low, self.high)
         value = self.last + self.step if self.called else self.last
         if not self.low <= value <= self.high:
             if not self.cycle:
-                return None
-            value = self.low if self.step > 0 else self.high
-        end = min(self.high, limit) if self.step > 0 else max(self.low, -limit - 1)
-        return (value, end) if -limit - 1 <= value <= limit else None
+                return []
+            value = wrap
+
+        def last(first: int, end: int) -> int:
+            return first + (end - first) // self.step * self.step
+
+        def lap(first: int) -> tuple[int, int]:
+            return first, last(first, min(bound, limit) if up else max(bound, -limit - 1))
+
+        if not -limit - 1 <= value <= limit:
+            return []
+        laps = [lap(value)]
+        # A number outside of the column type stops the writes before the sequence can wrap
+        if self.cycle and laps[0][1] == last(value, bound) and -limit - 1 <= wrap <= limit and wrap != value:
+            # MINVALUE and MAXVALUE need not be a whole number of steps apart: the new lap may consist of other numbers.
+            # If they are the same, it is only new until `value`
+            laps.append((wrap, value - self.step) if (value - wrap) % self.step == 0 else lap(wrap))
+        return laps
 
 
 class PgData:
@@ -80,6 +102,7 @@ class PgData:
         self._types: dict[Table, dict[str, str]] = {}
         self._defaults: dict[Key, Table | None] = {}  # column -> sequence
         self._sequences: dict[Table, Sequence] = {}
+        self._calls: Counter[Table | None] = Counter()  # nextval in the whole structure, None: of an unknown sequence
         self._unique: dict[Key, str] = {}
         self._links: list[tuple[Key, Key, str]] = []
         self._stores: dict[Key, int] = {}
@@ -95,6 +118,10 @@ class PgData:
     # ---------------- Structure ----------------
     def structure(self, s: Statement) -> None:
         text = s.text
+        for call in re.finditer(rf"\bnextval\b(?:\(({LITERAL})::regclass\))?", text, re.I):
+            self._calls[regclass(s.literal(call[1])) if call[1] else None] += 1
+        if re.match(r"CREATE (?:OR REPLACE )?(?:FUNCTION|PROCEDURE) ", text):  # the body is a literal
+            self._calls[None] += any("nextval" in p.lower() for p in s.parts)
         if m := re.match(rf"CREATE (?:UNLOGGED )?TABLE ({QNAME}) ", text):
             self._table(s, s.table(m[1]))
         elif m := re.fullmatch(rf"CREATE (?:UNLOGGED )?SEQUENCE ({QNAME})(.*)", text):
@@ -224,6 +251,33 @@ class PgData:
                 if lost := self._count(f"SELECT count(*) FROM {a} WHERE key NOT IN (SELECT key FROM {b})"):
                     yield f"{_show(source)}: {lost} value(s) absent from {_show(target)}, constraint {shown(name)}"
 
+    def _taken(self, key: Key, first: int, last: int, step: int) -> int:
+        """How many stored numbers are among first, first + step, ... last.
+
+        All values stay within 64 bits: SQLite would silently continue with rounded floating point numbers. Its % has the
+        sign of the dividend, and the divisor is negative because -2**63 is a possible step and 2**63 is not a possible value.
+        """
+        size = abs(step)
+        rest = first % size
+        return self._count(
+            f"SELECT count(*) FROM (SELECT CAST(CAST(key AS TEXT) AS INTEGER) AS v FROM k{self._stores[key]})"
+            " WHERE v BETWEEN ? AND ? AND v % ? IN (?, ?)",
+            min(first, last), max(first, last), -size, rest, rest - size,
+        )
+
+    def _is_only_source(self, name: Table, key: Key, owner: Key) -> bool:
+        """The sequence `name` belongs to the column `owner`, but it is certain that it serves `key` and nothing else.
+
+        Then only OWNED BY is wrong. In all other cases DEFAULT may have been pointed at a counter of another table.
+        """
+        other = self._defaults.get(owner)
+        return (
+            [k for k, source in self._defaults.items() if source == name] == [key]
+            and self._calls[name] == 1 and not self._calls[None]  # no other default, function or rule takes numbers from it
+            and other in self._sequences and other != name  # the owner has a counter, and it is another one
+            and all(q.owner != key for q in self._sequences.values())  # and `key` has not left a counter of its own
+        )
+
     def counter_problems(self) -> tuple[list[str], list[str]]:
         """(the next write of the application fails or will fail, worth knowing)"""
         self._flush()
@@ -238,27 +292,34 @@ class PgData:
                 problems.append(f"{where} has no readable sequence")
                 continue
             counter = shown_table(name)
-            if sequence.owner and sequence.owner != key:
-                problems.append(f"{where} takes numbers from {counter}, which belongs to {_show(sequence.owner)}")
-                continue
+            users = [k for k, source in self._defaults.items() if source == name]
+            wrong = []
+            # OWNED BY only says with which column the sequence is dropped, numbers come from DEFAULT
             if not sequence.owner:
                 notes.append(f"{counter} is not owned by {where}")
-            following = sequence.following(self._types[key[0]][column])
-            if not following:
-                problems.append(f"{counter} of {where} is exhausted")
-                continue
-            value, end = following
-            if key not in self._stores:
+            elif sequence.owner != key:
+                if self._is_only_source(name, key, sequence.owner):
+                    notes.append(f"{counter} is used only by {where}, but belongs to {_show(sequence.owner)}")
+                else:
+                    wrong.append(f"{where} takes numbers from {counter}, which belongs to {_show(sequence.owner)}")
+            laps = sequence.laps(self._types[key[0]][column])
+            left = sum((last - first) // sequence.step + 1 for first, last in laps)
+            if not left:
+                wrong.append(f"{counter} of {where} is exhausted")
+            elif left < (need := MIN_LEFT * len(users)):
+                wrong.append(f"{counter} of {where} is almost exhausted, numbers left: {left}, needed: {need}")
+            if key in self._stores:
+                taken = [self._taken(key, first, last, sequence.step) for first, last in laps]
+                if taken and taken[0]:
+                    wrong.append(f"{counter} of {where} is behind the stored rows, it will repeat {taken[0]} used number(s)")
+                if len(taken) > 1 and taken[1]:
+                    wrong.append(f"{counter} of {where} has CYCLE and will come back to {taken[1]} used number(s)"
+                                 f" after {(laps[0][1] - laps[0][0]) // sequence.step + 1} more")
+            elif laps:
                 self.unproven.add(f"numbers of {where}")
-                continue
-            taken = self._count(
-                f"SELECT count(*) FROM (SELECT CAST(CAST(key AS TEXT) AS INTEGER) AS v FROM k{self._stores[key]})"
-                " WHERE v BETWEEN ? AND ? AND (v - ?) % ? = 0", min(value, end), max(value, end), value, abs(sequence.step),
-            )
-            if taken:
-                problems.append(f"{counter} of {where} is behind the stored rows, it will repeat {taken} used number(s)")
-            elif (left := (end - value) // sequence.step + 1) < FEW_LEFT:
+            if not wrong and left < FEW_LEFT:
                 notes.append(f"{counter} of {where} is almost exhausted, numbers left: {left}")
+            problems += wrong
         return problems, notes
 
 
