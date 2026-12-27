@@ -191,8 +191,23 @@ class Cycle(Case):
         self.one(bounds(1, 5000, cycle=True), "4999, true", [])
 
     def test_rows_later_in_the_new_lap(self) -> None:
-        self.one(bounds(1, 5000, cycle=True), "4990, true", [1], cycle(1, 10))  # SQ-07: proposed policy
+        self.one(bounds(1, 5000, cycle=True), "4990, true", [1], cycle(1, 10))  # SQ-07
         self.one(bounds(1, 5000, cycle=True), "4990, true", [4000, 4001], cycle(2, 10))
+
+    def test_distant_wrap_into_rows(self) -> None:
+        """SQ-07: a proven collision is a refusal however many numbers are left before the wrap, also above FEW_LEFT."""
+        self.one(bounds(1, 5000, cycle=True), "3999, true", [1], cycle(1, 1001))
+        self.one(bounds(1, 5000, cycle=True), "3000, true", [1, 2, 2999], cycle(3, 2000))
+        self.one(bounds(1, INT, cycle=True), "100, true", [1, 2, 3], cycle(3, INT - 100))
+        self.one(bounds(-5000, -1, -1, True), "-3000, true", [-1], cycle(1, 2000))
+
+    def test_distant_wrap_without_collision(self) -> None:
+        """The same distances. Without rows, or with rows that the new lap never gives out, there is nothing to refuse."""
+        self.one(bounds(1, 5000, cycle=True), "3999, true", [])
+        self.one(bounds(1, INT, cycle=True), "100, true", [])
+        self.one(bounds(-5000, -1, -1, True), "-3000, true", [])
+        self.one(bounds(1000, 9999, cycle=True), "7000, true", [1, 2, 3])  # below MINVALUE
+        self.one(bounds(1, 9999, 2, True), "5001, true", [2, 4, 9998])  # the other parity
 
     def test_wrap_happens_at_once(self) -> None:
         self.one(bounds(1, 5000, cycle=True), "5000, true", [4000], behind(1))
@@ -342,7 +357,7 @@ class OtherCounter(Case):
         self.archive.default["audit_logs"] = self.archive.default["revisions"]
 
     def test_other_counter_ahead(self) -> None:
-        self.check([self.REFUSED])  # SQ-15: as before, the owner has not decided otherwise
+        self.check([self.REFUSED])  # SQ-15: refused although no number is used yet
 
     def test_other_counter_behind(self) -> None:
         self.archive.rows["audit_logs"] = [1, 500]
