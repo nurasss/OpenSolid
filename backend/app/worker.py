@@ -22,7 +22,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.cad.rebuild_engine import Feature, rebuild_part
-from app.core.security import Principal, is_local_mode
+from app.core.security import Principal, is_local_mode, validate_database_password
 from app.db.models import Artifact, Job, Membership, Operation, Revision, User
 from app.db.session import SessionLocal
 from app.services.revision_service import (
@@ -161,13 +161,13 @@ def _resolve_job_principal(db: Session, payload: dict[str, Any], org_id: str) ->
     fallback_role = str(payload.get("role", "editor"))
     trace_id = str(payload.get("traceId", f"job-{uuid.uuid4().hex[:8]}"))
     user = db.get(User, user_id)
+    if user is not None and not user.is_active:
+        return None
     mem = db.execute(
         select(Membership).where(Membership.org_id == org_id, Membership.user_id == user_id)
     ).scalar_one_or_none()
 
     if mem is not None:
-        if user is not None and not user.is_active:
-            return None
         return Principal(
             org_id=org_id,
             user_id=user_id,
@@ -423,6 +423,7 @@ def process_one_job(
 
 
 def run_worker_loop(poll_interval_s: float = 0.5) -> None:
+    validate_database_password()
     wid = f"worker-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     logger.info("OpenSolid background worker %s started (poll=%.2fs)", wid, poll_interval_s)
     while True:

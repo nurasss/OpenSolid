@@ -38,6 +38,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://opensolid:${POSTGRES_PASSWORD:?set your own POSTGRES_PASSWORD}@postgres:5432/opensolid
       OPENSOLID_DATA_DIR: /data
+      OPENSOLID_LOCAL_MODE: "false"
     volumes:
       - opensolid_data:/data
     depends_on:
