@@ -131,7 +131,7 @@ def main() -> None:
             page.screenshot(path=str(SHOTS / "01_studio_ru_s01.png"), full_page=False)
 
             # 2. Switch to Kazakh (KK) and verify ALL 9 Kazakh glyphs AND decimal comma
-            page.select_option('select[aria-label="Language"]', "kk")
+            page.select_option('[data-testid="language"]', "kk")
             page.wait_for_timeout(400)
             body_text_kk = page.inner_text("body")
             vol_kk = page.get_by_test_id("volume-value").inner_text()
@@ -141,7 +141,7 @@ def main() -> None:
             page.screenshot(path=str(SHOTS / "02_studio_kk.png"), full_page=False)
 
             # 3. Switch to EN & run SLD-S03 purely via keyboard command bar (`height 12` -> 57,600.0 mm³)
-            page.select_option('select[aria-label="Language"]', "en")
+            page.select_option('[data-testid="language"]', "en")
             page.wait_for_timeout(300)
             cmd = page.get_by_test_id("cmd-input")
             cmd.focus()
@@ -203,7 +203,7 @@ def main() -> None:
             page.wait_for_timeout(700)
             page.get_by_test_id("empty-start-sketch-btn").click()
             page.wait_for_timeout(500)
-            page.get_by_role("button", name="L-Polygon").click()
+            page.get_by_test_id("sketch-preset-l").click()
             page.wait_for_timeout(700)
             dof_text = page.get_by_test_id("sketch-dof-badge").inner_text()
             assert any(k in dof_text for k in ("DOF:", "Степени свободы:", "FULLY_CONSTRAINED")), f"Expected DOF badge in sketch editor, got {dof_text}"

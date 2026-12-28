@@ -375,7 +375,7 @@ def test_new_part_from_sketch_is_created_whole_even_with_queueing_on(stand: Stan
     a.get_by_test_id("offline-toggle").click()
     a.get_by_test_id("new-empty-project-btn").click()
     a.get_by_test_id("empty-start-sketch-btn").click()
-    a.get_by_role("button", name="L-Polygon").click()
+    a.get_by_test_id("sketch-preset-l").click()
     a.get_by_test_id("sketch-extrude-btn").click()
     expect(a.get_by_test_id("volume-value")).to_have_text(re.compile(r"[1-9]"))
     expect_queue(a, 0)
