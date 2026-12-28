@@ -29,9 +29,23 @@ _DIRECTED = ("coincident_plane", "offset_plane", "parallel_plane", "coaxial")
 _UNDECIDED = 0.1
 _STEP = 1e-6
 # Among all poses that satisfy the mates the one nearest to the start is taken: a very weak pull towards it, per mm of
-# shift and per radian of turn. A radian costs as much as 10 000 mm, because a turn about the part origin moves a distant
-# face more cheaply than a shift does. Without the pull the free directions drift by the noise of the derivatives.
+# shift and per radian of real turn; a radian costs as much as 10 000 mm. The pull only chooses among the poses: a last
+# step without it closes the mates, and the tolerance is judged on that.
 _STAY_SHIFT, _STAY_TURN = 1e-6, 1e-2
+_POLISH_STEPS = 40
+# A search that ends farther than this is not near a solution: the pull alone never leaves such a residual
+_NEAR = 0.5
+# Other turns to start from when the nearest search ends away from a solution (SLD-MATE-LARGE). Fixed, not random:
+# the same assembly always gets the same answer.
+_QUARTER = math.pi / 2
+_RESTART_TURNS: tuple[tuple[float, float, float], ...] = (
+    (_QUARTER, 0, 0), (-_QUARTER, 0, 0), (0, _QUARTER, 0), (0, -_QUARTER, 0), (0, 0, _QUARTER), (0, 0, -_QUARTER),
+    (math.pi, 0, 0), (0, math.pi, 0), (0, 0, math.pi),
+    (1.2, 1.2, 1.2), (-1.2, 1.2, -1.2), (1.2, -1.2, -1.2), (-1.2, -1.2, 1.2),
+)
+_ENOUGH_SOLUTIONS = 3
+# Turns alone do not get out of every dead end of one-sided limits and distances: then the parts are moved as well
+_MOVED_RESTARTS = 24
 
 
 @dataclass
@@ -55,6 +69,17 @@ class RigidTransform:
         m[:3, :3] = rot
         m[:3, 3] = [self.tx, self.ty, self.tz]
         return m
+
+    @classmethod
+    def from_matrix(cls, rotation: np.ndarray, shift: np.ndarray) -> RigidTransform:
+        """Angles of a rotation matrix, also at ry = +-90 degrees, where rx and rz are one and the same turn."""
+        m = rotation
+        cos_y = math.hypot(float(m[0, 0]), float(m[1, 0]))
+        rz = math.atan2(float(m[1, 0]), float(m[0, 0])) if cos_y > 1e-9 else 0.0
+        ry = math.atan2(-float(m[2, 0]), cos_y)
+        cz, sz = math.cos(rz), math.sin(rz)
+        rx = math.atan2(sz * float(m[0, 2]) - cz * float(m[1, 2]), cz * float(m[1, 1]) - sz * float(m[0, 1]))
+        return cls(float(shift[0]), float(shift[1]), float(shift[2]), rx, ry, rz)
 
     def to_dict(self) -> dict[str, float]:
         return {
@@ -190,59 +215,65 @@ def _mate_residuals(
     occ_map: dict[str, Occurrence],
     sides: dict[str, float],
 ) -> list[float]:
-    pa, na, pb, nb = _frames(mate, tfs, bodies, occ_map)
-    side = sides.get(mate.mate_id, 0.0)
-    # 0 when the directions agree the way round the part started; 2 when it has been turned over
-    along = float(np.dot(na, nb))
-    align = 1.0 - (side * along if side else abs(along))
-    # Planes: the difference of the directions grows with the angle itself, not with its square, so the tolerance
-    # bounds the tilt (SLD-MATE-PRECISION). The side of a plane mate is always decided.
-    off = [float(v) * 10.0 for v in na - (side or math.copysign(1.0, along)) * nb]
+    frames = _frames(mate, tfs, bodies, occ_map)
+    return [float(v) for v in _residual_terms(mate, *frames, sides.get(mate.mate_id, 0.0))[0]]
 
-    if mate.kind == "coincident_plane":
-        # Normals aligned the chosen way and coplanar
-        dist = float(np.dot(pb - pa, na))
-        return [dist, *off]
 
-    if mate.kind == "offset_plane":
-        offset = float(mate.parameters.get("offsetMm", 0.0))
-        # Allow offset signed along na
-        dist = float(np.dot(pb - pa, na)) - offset
-        return [dist, *off]
+def _skew(v: np.ndarray) -> np.ndarray:
+    """Matrix of the cross product: _skew(v) @ u == v x u."""
+    return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+
+
+def _residual_terms(
+    mate: Mate, pa: np.ndarray, na: np.ndarray, pb: np.ndarray, nb: np.ndarray, side: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Residuals of a mate and their derivatives by (pa, na, pb, nb), one row of 12 per residual."""
+    gap = pb - pa
+    # The difference of the directions grows with the angle itself, not with its square, so the tolerance bounds the
+    # tilt (SLD-MATE-PRECISION). The side of a plane mate is always decided, of a coaxial one almost always.
+    way = side or math.copysign(1.0, float(np.dot(na, nb)))
+    off = (na - way * nb) * 10.0
+    d_off = np.zeros((3, 12))
+    d_off[:, 3:6] = np.eye(3) * 10.0
+    d_off[:, 9:12] = np.eye(3) * (-10.0 * way)
+
+    def along(sign: float) -> np.ndarray:
+        """Derivative of sign * dot(gap, na)."""
+        return sign * np.concatenate([-na, gap, na, np.zeros(3)])
+
+    if mate.kind in ("coincident_plane", "offset_plane"):
+        # Normals aligned the chosen way and coplanar, or offset along na
+        offset = float(mate.parameters.get("offsetMm", 0.0)) if mate.kind == "offset_plane" else 0.0
+        return np.concatenate([[float(np.dot(gap, na)) - offset], off]), np.vstack([along(1.0), d_off])
 
     if mate.kind == "parallel_plane":
-        return off
+        return off, d_off
 
     if mate.kind == "coaxial":
-        # Axes parallel (cross product == 0) and point pb lies on line (pa, na)
-        cross_dir = np.cross(na, nb)
-        perp_vec = np.cross(pb - pa, na)
-        return [
-            float(perp_vec[0]),
-            float(perp_vec[1]),
-            float(perp_vec[2]),
-            float(cross_dir[0]) * 10.0,
-            float(cross_dir[1]) * 10.0,
-            float(cross_dir[2]) * 10.0,
-            align * 10.0,
-        ]
+        # Axes parallel, the chosen way round, and point pb on the line (pa, na)
+        d_line = np.zeros((3, 12))
+        d_line[:, 0:3], d_line[:, 3:6], d_line[:, 6:9] = _skew(na), _skew(gap), -_skew(na)
+        return np.concatenate([_skew(gap) @ na, off]), np.vstack([d_line, d_off])
 
     if mate.kind == "distance":
         target = float(mate.parameters.get("distanceMm", 0.0))
-        d = float(np.linalg.norm(pb - pa))
-        return [d - target]
+        if target == 0.0:  # three equations: the length alone has no direction where the points meet
+            d_gap = np.zeros((3, 12))
+            d_gap[:, 0:3], d_gap[:, 6:9] = -np.eye(3), np.eye(3)
+            return gap.copy(), d_gap
+        length = float(np.linalg.norm(gap))
+        unit = gap / length if length > 0 else np.array([1.0, 0.0, 0.0])  # any way apart from meeting points
+        return np.array([length - target]), np.concatenate([-unit, np.zeros(3), unit, np.zeros(3)])[None, :]
 
     if mate.kind == "limit_translation":
-        axis_idx = int(mate.parameters.get("axisIndex", 0))  # 0=x,1=y,2=z along na
-        _ = axis_idx
         min_v = float(mate.parameters.get("minMm", -1e9))
         max_v = float(mate.parameters.get("maxMm", 1e9))
-        proj = float(np.dot(pb - pa, na))
+        proj = float(np.dot(gap, na))
         if proj < min_v:
-            return [min_v - proj]
+            return np.array([min_v - proj]), along(-1.0)[None, :]
         if proj > max_v:
-            return [proj - max_v]
-        return [0.0]
+            return np.array([proj - max_v]), along(1.0)[None, :]
+        return np.zeros(1), np.zeros((1, 12))
 
     raise ValueError(f"Unsupported mate kind: {mate.kind}")
 
@@ -338,6 +369,205 @@ class _Fixed(RigidTransform):
         return self._matrix
 
 
+def _turn(vector: np.ndarray) -> np.ndarray:
+    """Rotation matrix of a rotation vector: the axis times the angle."""
+    angle = float(np.linalg.norm(vector))
+    if angle == 0.0:
+        return np.eye(3)
+    x, y, z = vector / angle
+    k = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + math.sin(angle) * k + (1.0 - math.cos(angle)) * (k @ k)
+
+
+def _turn_vector(rotation: np.ndarray) -> np.ndarray:
+    """Rotation vector of a matrix, its length the real angle of the turn (0..pi)."""
+    skew = np.array([rotation[2, 1] - rotation[1, 2], rotation[0, 2] - rotation[2, 0], rotation[1, 0] - rotation[0, 1]])
+    sine, cosine = float(np.linalg.norm(skew)) / 2.0, (float(np.trace(rotation)) - 1.0) / 2.0
+    angle = math.atan2(sine, cosine)
+    if sine > 1e-6:
+        return skew * (angle / (2.0 * sine))
+    if cosine > 0:
+        return skew / 2.0
+    # Half a turn: the axis is in the symmetric part
+    outer = (rotation + np.eye(3)) / 2.0
+    axis = outer[:, int(np.argmax(np.diag(outer)))]
+    return axis / (np.linalg.norm(axis) or 1.0) * angle
+
+
+class _Search:
+    """Poses of the moving occurrences as a shift and a turn from the start, each about the middle of its mate points.
+
+    A turn about that point moves no mated point away, so turning and shifting do not compete on a large part, and no
+    angle is singular as the Euler ones are (SLD-MATE-GIMBAL).
+    """
+
+    def __init__(self, mates: list[Mate], occ_map: dict[str, Occurrence], bodies: dict[str, BodyResult],
+                 moving: list[str], base_tfs: dict[str, RigidTransform], sides: dict[str, float]) -> None:
+        self.mates, self.occ_map, self.bodies, self.moving = mates, occ_map, bodies, moving
+        self.base_tfs, self.sides = base_tfs, sides
+        self.pivot: dict[str, np.ndarray] = {}
+        self.rotation: dict[str, np.ndarray] = {}
+        self.place: dict[str, np.ndarray] = {}
+        scale: list[float] = []
+        for oid in moving:
+            points = [
+                _resolve_local_frame(ref, bodies.get(occ_map[oid].part_id))[0]
+                for m in mates for occ, ref in ((m.occ_a, m.ref_a), (m.occ_b, m.ref_b)) if occ == oid
+            ]
+            self.pivot[oid] = np.mean(points, axis=0)
+            matrix = base_tfs[oid].to_matrix()
+            self.rotation[oid] = matrix[:3, :3]
+            self.place[oid] = matrix[:3, :3] @ self.pivot[oid] + matrix[:3, 3]
+            lever = max(10.0, max(float(np.linalg.norm(p - self.pivot[oid])) for p in points))
+            scale.extend([1.0] * 3 + [1.0 / lever] * 3)  # a radian moves the farthest mated point by the lever
+        self.local = [
+            (_resolve_local_frame(m.ref_a, bodies.get(occ_map[m.occ_a].part_id)),
+             _resolve_local_frame(m.ref_b, bodies.get(occ_map[m.occ_b].part_id)))
+            for m in mates
+        ]
+        self.fixed = {oid: tf.to_matrix() for oid, tf in base_tfs.items() if oid not in moving}
+        self.slot = {oid: i * 6 for i, oid in enumerate(moving)}
+        self.scale = np.array(scale)
+        self.stay = np.tile([_STAY_SHIFT] * 3 + [_STAY_TURN] * 3, len(moving))
+
+    def poses(self, x: np.ndarray) -> dict[str, RigidTransform]:
+        out: dict[str, RigidTransform] = dict(self.base_tfs)
+        for i, oid in enumerate(self.moving):
+            shift, turn = x[i * 6 : i * 6 + 3], x[i * 6 + 3 : i * 6 + 6]
+            matrix = np.eye(4)
+            matrix[:3, :3] = _turn(turn) @ self.rotation[oid]
+            matrix[:3, 3] = self.place[oid] + shift - matrix[:3, :3] @ self.pivot[oid]
+            out[oid] = _Fixed(matrix)
+        return out
+
+    def linear(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Residuals of all mates and their exact derivatives by the shifts and turns."""
+        states: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray | None]] = {
+            oid: (matrix[:3, :3], matrix[:3, 3], None) for oid, matrix in self.fixed.items()
+        }
+        for oid, i in self.slot.items():
+            shift, turn = x[i : i + 3], x[i + 3 : i + 6]
+            angle = float(np.linalg.norm(turn))
+            k = _skew(turn)
+            if angle > 1e-4:
+                left = (np.eye(3) + (1 - math.cos(angle)) / angle**2 * k
+                        + (angle - math.sin(angle)) / angle**3 * (k @ k))  # turn vector -> small world turn
+            else:
+                left = np.eye(3) + k / 2 + (k @ k) / 6
+            rotation = _turn(turn) @ self.rotation[oid]
+            states[oid] = (rotation, self.place[oid] + shift - rotation @ self.pivot[oid], left)
+
+        res: list[np.ndarray] = []
+        rows: list[np.ndarray] = []
+        for m, ((point_a, dir_a), (point_b, dir_b)) in zip(self.mates, self.local, strict=True):
+            ends = [(m.occ_a, point_a, dir_a), (m.occ_b, point_b, dir_b)]
+            frame: list[np.ndarray] = []
+            for oid, point, direction in ends:
+                rotation, shift_, _ = states[oid]
+                frame.extend([rotation @ point + shift_, rotation @ direction])
+            value, by_frame = _residual_terms(m, frame[0], frame[1], frame[2], frame[3], self.sides.get(m.mate_id, 0.0))
+            jacobian = np.zeros((len(value), len(x)))
+            for n, (oid, _point, _direction) in enumerate(ends):
+                left_ = states[oid][2]
+                if left_ is None:
+                    continue
+                i = self.slot[oid]
+                by_point, by_dir = by_frame[:, n * 6 : n * 6 + 3], by_frame[:, n * 6 + 3 : n * 6 + 6]
+                arm = frame[n * 2] - (self.place[oid] + x[i : i + 3])  # from the pivot to the point
+                jacobian[:, i : i + 3] += by_point
+                jacobian[:, i + 3 : i + 6] -= (by_point @ _skew(arm) + by_dir @ _skew(frame[n * 2 + 1])) @ left_
+            res.append(value)
+            rows.append(jacobian)
+        return np.concatenate(res), np.vstack(rows)
+
+    def of_mates(self, x: np.ndarray) -> np.ndarray:
+        return self.linear(x)[0]
+
+    def worst(self, x: np.ndarray) -> float:
+        return float(np.max(np.abs(self.of_mates(x))))
+
+    def cost(self, x: np.ndarray) -> float:
+        """How far from the start."""
+        return float(np.sum((self.stay * x) ** 2))
+
+    def from_turns(self, turns: dict[str, np.ndarray]) -> np.ndarray:
+        x = np.zeros(6 * len(self.moving))
+        for i, oid in enumerate(self.moving):
+            if oid in turns:
+                x[i * 6 + 3 : i * 6 + 6] = _turn_vector(turns[oid])
+        return x
+
+    def aligned(self, order: list[Mate]) -> np.ndarray:
+        """Turns that point the directions as the mates want them by the shortest way, one mate after another."""
+        tfs = dict(self.base_tfs)
+        turns: dict[str, np.ndarray] = {}
+        fixed_axis: dict[str, np.ndarray] = {}
+        done = {oid for oid in self.occ_map if oid not in self.moving}
+        pending = [m for m in order if m.kind in _DIRECTED]
+        while pending:
+            # first a mate with one side already placed
+            m = next((m for m in pending if (m.occ_a in done) != (m.occ_b in done)), pending[0])
+            pending.remove(m)
+            oid, other = (m.occ_a, m.occ_b) if m.occ_b in done and m.occ_a not in done else (m.occ_b, m.occ_a)
+            if oid not in self.moving:
+                continue
+            _, na, _, nb = _frames(m, tfs, self.bodies, self.occ_map)
+            have, want = (na, nb) if oid == m.occ_a else (nb, na)
+            want = want * (self.sides.get(m.mate_id) or math.copysign(1.0, float(np.dot(na, nb))))
+            axis = fixed_axis.get(oid)
+            if axis is None:
+                normal = np.cross(have, want)
+                sine = float(np.linalg.norm(normal))
+                if sine < 1e-9:  # already there, or exactly opposite: then any axis across
+                    normal = np.cross(have, np.eye(3)[int(np.argmin(np.abs(have)))])
+                angle = math.atan2(sine, float(np.dot(have, want)))
+                step = _turn(normal / np.linalg.norm(normal) * angle)
+                fixed_axis[oid] = want
+            else:  # keep the direction met before: turn about it as close as possible
+                u, v = have - axis * np.dot(have, axis), want - axis * np.dot(want, axis)
+                step = _turn(axis * math.atan2(float(np.dot(np.cross(u, v), axis)), float(np.dot(u, v))))
+            turns[oid] = step @ turns.get(oid, np.eye(3))
+            matrix = tfs[oid].to_matrix().copy()
+            matrix[:3, :3] = turns[oid] @ self.rotation[oid]
+            matrix[:3, 3] = self.place[oid] - matrix[:3, :3] @ self.pivot[oid]
+            tfs[oid] = _Fixed(matrix)
+            done.add(oid)
+        return self.from_turns(turns)
+
+    def span(self) -> float:
+        """How far apart the mated points are now, mm."""
+        middles = [*self.place.values(), *(matrix[:3, 3] for matrix in self.fixed.values())]
+        return float(max(np.linalg.norm(a - b) for a in middles for b in middles))
+
+    def run(self, start: np.ndarray) -> tuple[np.ndarray, float]:
+        """Search with the pull to the start, then close the mates without it by the smallest steps."""
+        def pulled(x: np.ndarray) -> np.ndarray:
+            return np.concatenate([self.of_mates(x), self.stay * x])
+
+        def pulled_jacobian(x: np.ndarray) -> np.ndarray:
+            return np.vstack([self.linear(x)[1], np.diag(self.stay)])
+
+        x = least_squares(
+            pulled, start, jac=pulled_jacobian, method="trf", x_scale=self.scale,
+            ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=50,
+        ).x
+        res, jacobian = self.linear(x)
+        for _ in range(_POLISH_STEPS if float(np.max(np.abs(res))) < _NEAR else 0):
+            if float(np.max(np.abs(res))) < 1e-9:
+                break
+            move = np.linalg.lstsq(jacobian * self.scale, -res, rcond=1e-9)[0] * self.scale
+            for _halving in range(12):
+                trial = self.of_mates(x + move)
+                if np.linalg.norm(trial) < np.linalg.norm(res):
+                    break
+                move = move / 2
+            else:
+                break
+            x = x + move
+            res, jacobian = self.linear(x)
+        return x, float(np.max(np.abs(res)))
+
+
 def _solve_mate_subset(
     mates: list[Mate],
     occ_map: dict[str, Occurrence],
@@ -345,50 +575,68 @@ def _solve_mate_subset(
     free_ids: list[str],
     base_tfs: dict[str, RigidTransform],
     sides: dict[str, float],
+    quick: bool = False,
 ) -> tuple[dict[str, RigidTransform], float]:
-    if not free_ids or not mates:
-        max_r = 0.0
-        for m in mates:
-            r = _mate_residuals(m, base_tfs, bodies, occ_map, sides)
-            max_r = max(max_r, max(abs(v) for v in r))
-        return copy.deepcopy(base_tfs), max_r
+    """quick: without the restarts, for narrowing down a conflict."""
+    start_r = max(
+        (abs(v) for m in mates for v in _mate_residuals(m, base_tfs, bodies, occ_map, sides)), default=0.0
+    )
+    moving = [oid for oid in free_ids if any(oid in (m.occ_a, m.occ_b) for m in mates)]
+    if not moving or start_r <= MATE_TOL:
+        return copy.deepcopy(base_tfs), start_r
 
-    x0_list: list[float] = []
-    for oid in free_ids:
-        t = base_tfs[oid]
-        x0_list.extend([t.tx, t.ty, t.tz, t.rx, t.ry, t.rz])
-    x0 = np.array(x0_list, dtype=float)
+    search = _Search(mates, occ_map, bodies, moving, base_tfs, sides)
+    found: list[tuple[float, np.ndarray, float]] = []
+    nearest_miss = (float("inf"), np.zeros(6 * len(moving)))
 
-    def unpack(x: np.ndarray) -> dict[str, RigidTransform]:
-        out = copy.deepcopy(base_tfs)
-        for i, oid in enumerate(free_ids):
-            seg = x[i * 6 : (i + 1) * 6]
-            out[oid] = RigidTransform(
-                tx=float(seg[0]),
-                ty=float(seg[1]),
-                tz=float(seg[2]),
-                rx=float(seg[3]),
-                ry=float(seg[4]),
-                rz=float(seg[5]),
-            )
-        return out
+    def attempt(start: np.ndarray) -> None:
+        nonlocal nearest_miss
+        x, worst = search.run(start)
+        if worst <= MATE_TOL:
+            found.append((search.cost(x), x, worst))
+        elif worst < nearest_miss[0]:
+            nearest_miss = (worst, x)
 
-    stay = np.tile([_STAY_SHIFT] * 3 + [_STAY_TURN] * 3, len(free_ids))
+    attempt(np.zeros(6 * len(moving)))
+    # A search from where the parts are may still turn them more than needed: compare with the shortest turns
+    turned = not found or any(np.linalg.norm(found[0][1][i * 6 + 3 : i * 6 + 6]) > 1e-3 for i in range(len(moving)))
+    if turned:
+        attempt(search.aligned(mates))
+        attempt(search.aligned(mates[::-1]))
+    if not found and not quick:
+        for turn in _RESTART_TURNS:
+            attempt(search.from_turns({oid: _turn(np.array(turn, dtype=float)) for oid in moving}))
+            if len(found) >= _ENOUGH_SOLUTIONS:
+                break
+    if not found and not quick:
+        random = np.random.default_rng(0)  # the same assembly, the same answer
+        span = max(100.0, min(nearest_miss[0], 1e5), search.span())
+        for _ in range(_MOVED_RESTARTS):
+            start = search.from_turns({oid: _turn(random.normal(size=3) * 1.5) for oid in moving})
+            for i in range(len(moving)):
+                start[i * 6 : i * 6 + 3] = random.uniform(-span, span, 3)
+            attempt(start)
+            if found:
+                break
+    if not found:
+        return _as_transforms(search, nearest_miss[1]), nearest_miss[0]
+    _, x, worst = min(found, key=lambda item: item[0])
+    return _as_transforms(search, x), worst
 
-    def of_mates(x: np.ndarray) -> np.ndarray:
-        tfs = unpack(x)
-        res: list[float] = []
-        for m in mates:
-            res.extend(_mate_residuals(m, tfs, bodies, occ_map, sides))
-        return np.array(res, dtype=float) if res else np.zeros(1)
 
-    def fun(x: np.ndarray) -> np.ndarray:
-        return np.concatenate([of_mates(x), stay * (x - x0)])
-
-    scale = np.tile([1.0, 1.0, 1.0] + [1e-3] * 3, len(free_ids))
-    sol = least_squares(fun, x0, method="trf", x_scale=scale, ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=600)
-    max_r = float(np.max(np.abs(of_mates(sol.x))))
-    return unpack(sol.x), max_r
+def _as_transforms(search: _Search, x: np.ndarray) -> dict[str, RigidTransform]:
+    """Euler angles are written for the answer only; a part that did not turn keeps the angles it had."""
+    out = copy.deepcopy(search.base_tfs)
+    poses = search.poses(x)
+    for i, oid in enumerate(search.moving):
+        matrix = poses[oid].to_matrix()
+        if np.linalg.norm(x[i * 6 + 3 : i * 6 + 6]) < 1e-9:
+            base = out[oid]
+            tx, ty, tz = (float(v) for v in matrix[:3, 3])
+            out[oid] = RigidTransform(tx, ty, tz, base.rx, base.ry, base.rz)
+        else:
+            out[oid] = RigidTransform.from_matrix(matrix[:3, :3], matrix[:3, 3])
+    return out
 
 
 def solve_assembly(
@@ -402,25 +650,38 @@ def solve_assembly(
     free_ids = [o.occurrence_id for o in occurrences if not o.grounded]
 
     sides = _starting_sides(mates, base_tfs, bodies_by_part_id, occ_map)
-    solved_tfs, max_r = _solve_mate_subset(mates, occ_map, bodies_by_part_id, free_ids, base_tfs, sides)
-    if max_r > MATE_TOL:
-        # Deletion-based MUS finder for mutually exclusive mates
+
+    def solve(subset: list[Mate], quick: bool) -> tuple[dict[str, RigidTransform], float]:
+        return _solve_mate_subset(subset, occ_map, bodies_by_part_id, free_ids, base_tfs, sides, quick)
+
+    def narrowed(quick: bool) -> list[Mate]:
+        """Deletion-based MUS finder for mutually exclusive mates."""
         working = list(mates)
         i = 0
         while i < len(working):
             candidate = working[:i] + working[i + 1 :]
-            if not candidate:
-                i += 1
-                continue
-            _, cand_r = _solve_mate_subset(
-                candidate, occ_map, bodies_by_part_id, free_ids, base_tfs, sides
-            )
-            if cand_r > MATE_TOL:
+            if candidate and solve(candidate, quick)[1] > MATE_TOL:
                 working = candidate
             else:
                 i += 1
+        return working
+
+    # The restarts cost the most exactly when a set cannot be met, so the conflicting group is found without them
+    # and only then asked with them. A group that cannot be met proves that the whole set cannot either.
+    solved_tfs, max_r = solve(mates, quick=True)
+    working: list[Mate] = []
+    if max_r > MATE_TOL:
+        working = narrowed(quick=True)
+        if solve(working, quick=False)[1] <= MATE_TOL:
+            solved_tfs, max_r = solve(mates, quick=False)
+            if max_r > MATE_TOL:
+                working = narrowed(quick=False)
+    if max_r > MATE_TOL:
         mus_ids = [m.mate_id for m in working]
-        _, either_way = _solve_mate_subset(mates, occ_map, bodies_by_part_id, free_ids, base_tfs, {})
+        # The whole set can be met either way round only if the conflicting group can: that one is cheap to ask first
+        _, either_way = _solve_mate_subset(working, occ_map, bodies_by_part_id, free_ids, base_tfs, {})
+        if either_way <= MATE_TOL:
+            _, either_way = _solve_mate_subset(mates, occ_map, bodies_by_part_id, free_ids, base_tfs, {})
         turned = (
             " They can only be met by turning a part over: turn the occurrence yourself and solve again."
             if either_way <= MATE_TOL else ""
