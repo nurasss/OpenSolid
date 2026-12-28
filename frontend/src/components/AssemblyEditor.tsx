@@ -62,6 +62,8 @@ interface Form {
 
 const EMPTY: FormSide = { occ: '', ref: null };
 const ZERO = { tx: 0, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 };
+/** An angle as a person reads it: from -180 to 180 degrees */
+const degrees = (rad: number) => (Math.atan2(Math.sin(rad), Math.cos(rad)) * 180) / Math.PI;
 
 export function AssemblyEditor(props: Props) {
   const { auth, dict, locale, units, asm, parts, draft, queued, onError } = props;
@@ -503,7 +505,7 @@ export function AssemblyEditor(props: Props) {
                           <tr key={o.occurrenceId} data-testid="solve-position" data-occurrence={o.occurrenceId}>
                             <td className="os-mono">{o.occurrenceId}</td>
                             <td className="os-mono">{[p.tx, p.ty, p.tz].map((v) => num(v)).join('; ')}</td>
-                            <td className="os-mono">{[p.rx, p.ry, p.rz].map((v) => num((v * 180) / Math.PI, 2)).join('; ')}</td>
+                            <td className="os-mono">{[p.rx, p.ry, p.rz].map((v) => num(degrees(v), 2)).join('; ')}</td>
                             <td data-testid="solve-dof">{shown.solve.dofPerOccurrence[o.occurrenceId] ?? '—'}</td>
                           </tr>
                         );
