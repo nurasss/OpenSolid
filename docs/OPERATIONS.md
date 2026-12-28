@@ -1,4 +1,6 @@
-# OpenSolid v1.1.0 Operations & Recovery Runbook
+# OpenSolid v1.2.0-rc3: эксплуатация и восстановление
+
+1.2.0 поддерживает локальную работу на Windows 11 и Ubuntu 24.04. Разделы про командный сервер описывают код, который в поддержку 1.2.0 не входит.
 
 ## Deployment Modes
 1. **Local-first (Zero cloud/registration)**:
@@ -7,8 +9,7 @@
      .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
    ```
    Uses SQLite in WAL mode with foreign keys enabled (`data/opensolid.db`, override via `OPENSOLID_DATA_DIR`).
-2. **Desktop Shell (Tauri v2)**:
-   `src-tauri/target/release/opensolid-desktop` embeds `frontend/dist`, enforces an offline CSP, exposes atomic `local_store` IPC commands, and manages the local FastAPI sidecar (disable auto-spawn with `OPENSOLID_NO_SIDECAR=1`).
+2. **Настольный пакет** (`.msi`, `.deb`): окно само запускает свой сервер на свободном порту; данные в `%LOCALAPPDATA%\OpenSolid` или `~/.local/share/opensolid`, журнал сервера в `logs/server.log` там же. Устройство: [ADR-002](ADR-002-desktop-packaging.md).
 3. **Team Server (Strict Auth + PostgreSQL 16)**:
    ```bash
    export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
@@ -109,7 +110,26 @@ Revisions: `0001_initial_schema` -> `0002_v1_1_contour_data` -> `0003_v1_2_schem
 - **RTO**: ≤ 4 hours on pilot projects up to 100 GB.
 - **Monthly Drill**: Restore backup archive to an isolated environment without cache using `ops/restore_verify.sh`. Only exit code `0` counts as a successful drill.
 
-## Backup & Restore Commands
+## Копии настольного приложения
+
+База `opensolid.db` и вложения `blobs/` копируются вместе, приложение можно не закрывать.
+
+```powershell
+# Windows, из папки установки
+& "$env:ProgramFiles\OpenSolid\runtime\backup.cmd"
+& "$env:ProgramFiles\OpenSolid\runtime\restore_verify.cmd"
+```
+```bash
+# Ubuntu
+opensolid-backup
+opensolid-restore-verify
+```
+
+Копии пишутся в `backups/` папки данных (другое место: переменная `BACKUP_DIR`). Храните их ещё и на другом диске. Коды возврата те же, что в таблице ниже. Восстановление: закрыть приложение, переименовать папку данных, создать новую с тем же именем и распаковать в неё `latest.tar.gz` (`tar -xzf latest.tar.gz -C <папка>`).
+
+На Windows блокируется файл `.backup.lock` в каталоге копий, а `latest.tar.gz` — жёсткая ссылка на архив: нужен локальный диск NTFS.
+
+## Backup & Restore Commands (из исходников)
 ```bash
 bash ops/backup.sh                  # SQLite
 
