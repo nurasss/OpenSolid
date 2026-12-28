@@ -15,9 +15,11 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 OLD_CODE = """
@@ -34,9 +36,20 @@ with TestClient(app) as client:
 """
 
 
+@contextmanager
+def opened(database: Path) -> Iterator[sqlite3.Connection]:
+    """A copy together with its write-ahead log: a killed server leaves a log that a read-only connection cannot apply."""
+    with tempfile.TemporaryDirectory() as folder:
+        for suffix in ("", "-wal"):
+            if (part := Path(f"{database}{suffix}")).exists():
+                shutil.copyfile(part, f"{folder}/copy.db{suffix}")
+        with closing(sqlite3.connect(f"{folder}/copy.db")) as conn:
+            yield conn
+
+
 def contents(database: Path) -> dict[str, str]:
     """Every row of every table, only the columns that 1.1.0 already had."""
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+    with opened(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         result = {}
@@ -49,7 +62,7 @@ def contents(database: Path) -> dict[str, str]:
 def kept(before: dict[str, str], database: Path) -> list[str]:
     """Tables of the old database whose rows are not all present after the upgrade."""
     lost = []
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+    with opened(database) as conn:
         for table, packed in before.items():
             columns, rows = json.loads(packed)
             now = sorted(map(repr, conn.execute(f"SELECT {', '.join(columns)} FROM {table}")))
