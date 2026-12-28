@@ -1,6 +1,6 @@
-# OpenSolid v1.2.0-rc3 — Параметрические детали и сборки (NURAS LABS)
+# OpenSolid v1.2.0-rc4 — Параметрические детали и сборки (NURAS LABS)
 
-Параметрическая 3D CAD и сборочная система. Версия **1.2.0-rc3**, релиз-кандидат: к выпуску не допущена.
+Параметрическая 3D CAD и сборочная система. Версия **1.2.0-rc4**, релиз-кандидат: к выпуску не допущена.
 
 ## Что поддерживает 1.2.0
 
@@ -32,8 +32,8 @@
 
 | Система | Установка | Удаление | Данные |
 |---|---|---|---|
-| Windows 11 | `OpenSolid_1.2.0-rc3_x64_en-US.msi` | «Установленные приложения» | `%LOCALAPPDATA%\OpenSolid` |
-| Ubuntu 24.04 | `sudo apt install ./opensolid-desktop_1.2.0~rc3_amd64.deb` | `sudo apt remove opensolid-desktop` | `~/.local/share/opensolid` |
+| Windows 11 | `OpenSolid_1.2.0-rc4_x64_en-US.msi` | «Установленные приложения» | `%LOCALAPPDATA%\OpenSolid` |
+| Ubuntu 24.04 | `sudo apt install ./opensolid-desktop_1.2.0~rc4_amd64.deb` | `sudo apt remove opensolid-desktop` | `~/.local/share/opensolid` |
 
 Обновление и удаление данные не трогают. При первом запуске новой версии база копируется в `backups/before-upgrade-*` и обновляется на копии. Пакеты не подписаны. Резервные копии: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 

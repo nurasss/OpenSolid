@@ -153,7 +153,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.2.0-rc3",
+    version="1.2.0-rc4",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -503,7 +503,7 @@ def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.2.0-rc3",
+        "version": "1.2.0-rc4",
         "localMode": is_local_mode(),
         "instance": os.environ.get("OPENSOLID_INSTANCE"),  # lets the desktop shell know its own server
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
@@ -521,7 +521,7 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
         return JSONResponse(status_code=503, content={"status": "unavailable", "db": "down"})
     return JSONResponse(
         status_code=200,
-        content={"status": "ready", "db": "ok", "version": "1.2.0-rc3", "localMode": is_local_mode()},
+        content={"status": "ready", "db": "ok", "version": "1.2.0-rc4", "localMode": is_local_mode()},
     )
 
 

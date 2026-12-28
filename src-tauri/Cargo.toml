@@ -1,6 +1,6 @@
 [package]
 name = "opensolid-desktop"
-version = "1.2.0-rc3"
+version = "1.2.0-rc4"
 description = "OpenSolid desktop application (Tauri v2 window with its own local server)"
 edition = "2021"
 
