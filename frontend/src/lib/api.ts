@@ -40,11 +40,8 @@ export class ApiProblemError extends Error {
 /** A connection that never answers must not hold the queue forever */
 const REQUEST_TIMEOUT_MS = 120_000;
 
-const API_BASE =
-  typeof window !== 'undefined' &&
-  (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')
-    ? 'http://127.0.0.1:8000'
-    : '';
+// The desktop shell names the address of its own server before the page runs; a browser asks its own origin
+const API_BASE = (typeof window !== 'undefined' && (window as { __OPENSOLID_API__?: string }).__OPENSOLID_API__) || '';
 
 function authHeaders(auth: ApiAuth, extra?: Record<string, string>): Record<string, string> {
   if (auth.sessionToken) {

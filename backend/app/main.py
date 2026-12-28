@@ -26,14 +26,6 @@ from sqlalchemy.orm import Session
 from app.cad.assembly_solver import Occurrence, RigidTransform, solve_assembly
 from app.cad.bom_engine import compute_bom
 from app.cad.clash_detector import detect_clashes
-from app.cad.exchange_io import (
-    NonPlanarFaceError,
-    export_face_dxf_bytes,
-    export_step_bytes,
-    export_stl_bytes,
-    extract_face_loops,
-    import_step_and_validate,
-)
 from app.cad.confirmed_face import (
     RECONFIRM,
     ContourNotCurrentError,
@@ -41,6 +33,14 @@ from app.cad.confirmed_face import (
     face_ref_from_json,
     find_confirmed_face,
     parse_face_ref,
+)
+from app.cad.exchange_io import (
+    NonPlanarFaceError,
+    export_face_dxf_bytes,
+    export_step_bytes,
+    export_stl_bytes,
+    extract_face_loops,
+    import_step_and_validate,
 )
 from app.cad.kernel import BodyResult, KernelError, tessellate_body
 from app.cad.mate_refs import MateRefError, PartFaces, with_evidence
@@ -98,6 +98,7 @@ from app.db.models import (
     Transfer,
 )
 from app.db.session import Base, get_db
+from app.services.mate_service import MateResolver, has_face_mates, invalid_mate
 from app.services.revision_service import (
     IMMUTABLE_STATUSES,
     ConcurrentWriteError,
@@ -118,7 +119,6 @@ from app.services.revision_service import (
     transition_revision_status,
     unpublish_artifact,
 )
-from app.services.mate_service import MateResolver, has_face_mates, invalid_mate
 from app.services.seed_service import seed_demo_project
 from app.services.storage_service import (
     export_project_package,
@@ -178,7 +178,8 @@ def _save_upload(upload: UploadFile, target: Path) -> None:
 app.add_middleware(UploadLimitMiddleware, paths=_UPLOAD_PATHS, max_file_bytes=lambda: MAX_UPLOAD_BYTES)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # The desktop application names its own window; a server deployment keeps the open default
+    allow_origins=[o for o in os.environ.get("OPENSOLID_CORS_ORIGINS", "*").split(",") if o],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -503,6 +504,7 @@ def healthz() -> dict[str, Any]:
         "service": "opensolid-api",
         "version": "1.2.0-rc3",
         "localMode": is_local_mode(),
+        "instance": os.environ.get("OPENSOLID_INSTANCE"),  # lets the desktop shell know its own server
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
 
