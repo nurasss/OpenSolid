@@ -41,16 +41,23 @@ def run_migrations_online() -> None:
     section = config.get_section(config.config_ini_section, {})
     url = _resolve_url()
     section["sqlalchemy.url"] = url
+    is_sqlite = url.startswith("sqlite")
+    # By default sqlite3 commits every DDL statement at once, so an interrupted upgrade kept new columns under
+    # the old version. autocommit=False opens a transaction before any statement, as PostgreSQL drivers do.
+    options = {"connect_args": {"autocommit": False}} if is_sqlite else {}
     connectable = engine_from_config(
         section,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        **options,
     )
     with connectable.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            render_as_batch=url.startswith("sqlite"),
+            render_as_batch=is_sqlite,
+            # One transaction for the whole command, already the default for PostgreSQL
+            transactional_ddl=True if is_sqlite else None,
         )
         with context.begin_transaction():
             context.run_migrations()

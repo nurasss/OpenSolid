@@ -6,6 +6,7 @@ PostgreSQL cases need an administrator URL of a disposable server in OPS_TEST_PG
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import shutil
 import sqlite3
@@ -27,6 +28,11 @@ from app.services.seed_service import seed_demo_project
 from app.services.storage_service import store_blob
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("backup_tool", ROOT / "ops" / "backup_tool.py")
+assert _spec and _spec.loader
+backup_tool = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(backup_tool)
+schema_check = sys.modules["schema_check"]
 PG_ADMIN = os.environ.get("OPS_TEST_PG_URL", "")
 needs_pg = pytest.mark.skipif(
     not PG_ADMIN or not shutil.which("pg_dump"), reason="needs OPS_TEST_PG_URL and postgresql-client"
@@ -246,7 +252,7 @@ def new_db() -> Iterator[Callable[[], str]]:
     yield create
     with admin.connect() as conn:
         for name in names:
-            conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         conn.execute(text(f'DROP ROLE "{role}"'))
     admin.dispose()
 
@@ -255,7 +261,8 @@ def new_db() -> Iterator[Callable[[], str]]:
 def pg_copy(new_db, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     data, url = tmp_path_factory.mktemp("pgsrc"), new_db()
     digest = _fill(url, data)
-    return _backup(tmp_path_factory.mktemp("pgbak"), DATABASE_URL=url, OPENSOLID_DATA_DIR=str(data)), digest
+    env = {"DATABASE_URL": url, "OPENSOLID_DATA_DIR": str(data), "BACKUP_TRIAL_DATABASE_URL": new_db()}
+    return _backup(tmp_path_factory.mktemp("pgbak"), **env), digest
 
 
 @needs_pg

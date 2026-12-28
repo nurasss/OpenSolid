@@ -21,24 +21,30 @@ depends_on = None
 
 
 def upgrade() -> None:
-    if sa.inspect(op.get_bind()).has_table("conflict_contexts"):
-        return  # already created by create_all() at application start
-    op.create_table(
-        "conflict_contexts",
-        sa.Column(
-            "conflict_id",
-            sa.String(64),
-            sa.ForeignKey("conflicts.conflict_id", ondelete="CASCADE"),
-            primary_key=True,
-        ),
-        sa.Column("org_id", sa.String(64), nullable=False),
-        sa.Column("project_id", sa.String(64), nullable=False),
-        sa.Column("author_id", sa.String(64), nullable=False),
-        sa.Column("base_snapshot_version", sa.Integer(), nullable=True),
-        sa.Column("server_snapshot_version", sa.Integer(), nullable=False),
-    )
-    op.create_index("ix_conflict_contexts_org_id", "conflict_contexts", ["org_id"])
-    op.create_index("ix_conflict_contexts_author_id", "conflict_contexts", ["author_id"])
+    inspector = sa.inspect(op.get_bind())
+    indexes: set[str | None] = set()
+    # The table may exist already: create_all() at application start, or an interrupted upgrade of SQLite
+    # before SLD-MIG-ATOMIC, which could also stop before the indexes
+    if inspector.has_table("conflict_contexts"):
+        indexes = {i["name"] for i in inspector.get_indexes("conflict_contexts")}
+    else:
+        op.create_table(
+            "conflict_contexts",
+            sa.Column(
+                "conflict_id",
+                sa.String(64),
+                sa.ForeignKey("conflicts.conflict_id", ondelete="CASCADE"),
+                primary_key=True,
+            ),
+            sa.Column("org_id", sa.String(64), nullable=False),
+            sa.Column("project_id", sa.String(64), nullable=False),
+            sa.Column("author_id", sa.String(64), nullable=False),
+            sa.Column("base_snapshot_version", sa.Integer(), nullable=True),
+            sa.Column("server_snapshot_version", sa.Integer(), nullable=False),
+        )
+    for column in ("org_id", "author_id"):
+        if (name := f"ix_conflict_contexts_{column}") not in indexes:
+            op.create_index(name, "conflict_contexts", [column])
 
 
 def downgrade() -> None:
