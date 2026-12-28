@@ -45,6 +45,9 @@ REQUIRED = ("projects", "artifacts", "revisions")
 AUDIT_COLUMNS = ("org_id", "action", "outcome", "meta")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CHUNK = 1 << 20
+# Windows has no symbolic links without extra rights and no file locks on a directory: see _exclusive and _switch_latest
+WINDOWS = os.name == "nt"
+LOCK_FILE = ".backup.lock"
 LOCK_TIMEOUT = 600  # seconds
 TRIAL_LOCK = 0x4F50533132  # advisory lock of a trial database, "OPS12"
 
@@ -260,16 +263,27 @@ def _exclusive(folder: Path, timeout: int) -> Iterator[int]:
     The kernel locks the directory itself, not its name: another path to it meets the same lock, there is no lock file
     to delete by mistake, and the lock disappears with the process, however it ends. Child programs do not inherit it.
     """
-    try:
-        import fcntl
-    except ImportError as exc:
-        raise NotDone("backups need file locks of Linux or macOS") from exc
-    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    if WINDOWS:  # a byte of a file kept in the directory; deleting the file while it is held is refused by Windows
+        import msvcrt
+
+        fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOINHERIT)
+    else:
+        try:
+            import fcntl
+        except ImportError as exc:
+            raise NotDone("backups need file locks of Linux, macOS or Windows") from exc
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         deadline, told = time.monotonic() + timeout, False
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if WINDOWS:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    except PermissionError:
+                        raise BlockingIOError from None
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -289,7 +303,8 @@ def _exclusive(folder: Path, timeout: int) -> Iterator[int]:
 
 
 def _same_folder(folder: Path, fd: int) -> None:
-    if not folder.is_dir() or not os.path.samestat(folder.stat(), os.fstat(fd)):
+    locked = folder / LOCK_FILE if WINDOWS else folder
+    if not locked.exists() or not os.path.samestat(locked.stat(), os.fstat(fd)):
         raise NotDone(f"{folder} was replaced by another directory during the backup")
 
 
@@ -327,7 +342,7 @@ def _save_archive(stage: Path, folder: Path, fd: int, stamp: str) -> Path:
             if os.path.lexists(archive) or os.path.lexists(named):
                 continue
             sidecar.write_text(f"{out.digest.hexdigest()}  {archive.name}\n")
-            with sidecar.open("rb") as f:
+            with sidecar.open("rb+") as f:  # Windows synchronises only a file opened for writing
                 os.fsync(f.fileno())
             _same_folder(folder, fd)
             # A hard link, unlike a rename, never replaces an existing file
@@ -343,7 +358,7 @@ def _save_archive(stage: Path, folder: Path, fd: int, stamp: str) -> Path:
                 if isinstance(exc, FileExistsError):
                     continue
                 raise
-            os.fsync(fd)
+            _sync_folder(fd)
             return archive
         raise NotDone(f"no free name for the archive in {folder}")
     finally:
@@ -351,24 +366,37 @@ def _save_archive(stage: Path, folder: Path, fd: int, stamp: str) -> Path:
         sidecar.unlink(missing_ok=True)
 
 
+def _sync_folder(fd: int) -> None:
+    if not WINDOWS:  # NTFS records names in its own journal and offers no way to force them out
+        os.fsync(fd)
+
+
 def _link_target(link: Path) -> str | None:
-    return os.readlink(link) if link.is_symlink() else None
+    """Name of the archive that latest.tar.gz stands for, None without it, "" for a file that is nobody's."""
+    if not WINDOWS or link.is_symlink():
+        return os.readlink(link) if link.is_symlink() else None
+    if not link.exists():
+        return None
+    return next((a.name for a in sorted(link.parent.glob("opensolid-backup-*.tar.gz")) if a.samefile(link)), "")
 
 
 def _switch_latest(folder: Path, fd: int, archive: Path, before: str | None) -> None:
     link = folder / "latest.tar.gz"
     _same_folder(folder, fd)
-    if link.exists() and not link.is_symlink():
+    if link.exists() and not link.is_symlink() and not (WINDOWS and _link_target(link)):
         raise NotDone(f"{link} is a file and not a link, it was not replaced. Give it another name")
     if _link_target(link) != before:
         raise NotDone("latest.tar.gz was changed by another program during this backup and may name a newer copy")
     new = folder / f".latest.{secrets.token_hex(8)}"
     try:
-        new.symlink_to(archive.name)  # relative, so the directory can be moved
+        if WINDOWS:  # a second name of the same file, which needs no rights and moves with the directory
+            os.link(archive, new)
+        else:
+            new.symlink_to(archive.name)  # relative, so the directory can be moved
         new.replace(link)
     finally:
         new.unlink(missing_ok=True)
-    os.fsync(fd)
+    _sync_folder(fd)
 
 
 def _lock_timeout() -> int:
@@ -930,6 +958,8 @@ def verify(args: list[str]) -> int:
     verify_url = os.environ.get("VERIFY_DATABASE_URL", "")
     limits = []
     real = archive.resolve()  # a new backup may switch latest.tar.gz during the check
+    if WINDOWS and real.name == "latest.tar.gz" and (named := _link_target(real)):
+        real = real.with_name(named)
     if not _check_sidecar(archive, real):
         limits.append(f"no {archive.name}.sha256 next to the archive, so a changed archive may go unnoticed")
     with tempfile.TemporaryDirectory(prefix="opensolid-restore-") as tmp:

@@ -22,7 +22,7 @@ from test_pg_backup_data import Case, _refused, _wait, case, filled  # noqa: F40
 from test_schema_check import _sql
 
 # The tool takes file locks and makes links that Windows does not give; these call it without the shell scripts
-needs_posix = pytest.mark.skipif(os.name == "nt", reason="backups need Linux or macOS; Windows copies are stage 4 (SLD-OPS-WIN)")
+needs_posix = pytest.mark.skipif(os.name == "nt", reason="written for symbolic links and signals; Windows is covered by test_backup_portable.py")
 
 MARK = "МАРКЕР-5d1e"
 # Runs the real tool and stops or spoils one step of it. A stop creates the file `mark` and waits for `mark`.go
