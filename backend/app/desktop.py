@@ -94,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = default_data_dir().resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     shell = _redirect_output(data_dir)
+    _tell(shell, "OPENSOLID_LOG", {"path": str(data_dir / "logs" / "server.log")})
     try:
         lock = lock_data_dir(data_dir)
         os.environ.update(

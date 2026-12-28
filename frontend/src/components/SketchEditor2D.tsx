@@ -267,7 +267,7 @@ export function SketchEditor2D({
         <button className="btn btn-sm" onClick={() => { const d = RECT_PRESET(); setDoc(d); void solveNow(d); }}>
           {dict.ui.rect}
         </button>
-        <button className="btn btn-sm" onClick={() => { const d = L_PRESET(); setDoc(d); void solveNow(d); }}>
+        <button className="btn btn-sm" data-testid="sketch-preset-l" onClick={() => { const d = L_PRESET(); setDoc(d); void solveNow(d); }}>
           {dict.ui.lShape}
         </button>
         <button className="btn btn-sm" onClick={() => { const d = CIRCLE_PRESET(); setDoc(d); void solveNow(d); }}>

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <title>OpenSolid</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-content: center; padding: 32px; color: #1d2733; }
+      h1 { font-size: 22px; margin: 0 0 12px; }
+      pre { white-space: pre-wrap; word-break: break-all; background: #f3f5f8; padding: 12px; border-radius: 6px; max-width: 720px; }
+      [hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>OpenSolid</h1>
+      <div id="starting" role="status">
+        <p>Сервер запускается. Первый запуск после установки может занять несколько минут.</p>
+        <p lang="kk">Сервер іске қосылуда. Орнатудан кейінгі алғашқы іске қосу бірнеше минут алуы мүмкін.</p>
+      </div>
+      <div id="failed" role="alert" hidden>
+        <p>Сервер не запустился. <span lang="kk">Сервер іске қосылмады.</span></p>
+        <pre id="reason"></pre>
+        <p>Журнал · <span lang="kk">Журнал файлы</span>:</p>
+        <pre id="log"></pre>
+      </div>
+    </main>
+  </body>
+</html>

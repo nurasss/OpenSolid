@@ -104,12 +104,6 @@ const click = async (selector) => {
   );
   await sleep(500);
 };
-const clickText = async (text) => {
-  const find = `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${js(text)})`;
-  await retry(`button ${text}`, () => driver.evaluate(`!!${find}`));
-  await driver.evaluate(`${find}.click()`);
-  await sleep(500);
-};
 const text = (selector) => driver.evaluate(`document.querySelector(${js(selector)})?.textContent ?? null`);
 const command = async (value) => {
   await present('[data-testid="cmd-input"]');
@@ -139,7 +133,7 @@ try {
   if (stage === 'new') {
     await click('[data-testid="new-empty-project-btn"]');
     await click('[data-testid="empty-start-sketch-btn"]');
-    await clickText('L-Polygon');
+    await click('[data-testid="sketch-preset-l"]');
     await click('[data-testid="sketch-extrude-btn"]');
     report.volume = await retry('volume', () => text('[data-testid="volume-value"]'));
     await command('step');

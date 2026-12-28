@@ -13,8 +13,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
-use tauri::{Manager, RunEvent};
+use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The first start after installation reads hundreds of megabytes, under an antivirus it takes long
@@ -24,6 +24,46 @@ const START_TIMEOUT: Duration = Duration::from_secs(180);
 struct Server {
     child: Mutex<Option<Child>>,
     closing: AtomicBool,
+}
+
+/// Why the server did not start, and where its own account of it is, if it got that far
+#[derive(Debug)]
+struct Failure {
+    reason: String,
+    log: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Failure { reason, log: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        Failure::from(reason.to_string())
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+/// What the startup page shows when there is no server to show
+fn failure_script(failure: &Failure) -> String {
+    format!(
+        "document.getElementById('starting').hidden = true; document.getElementById('failed').hidden = false;\
+         document.getElementById('reason').textContent = {}; document.getElementById('log').textContent = {};",
+        json!(format!("{}\n\nOpenSolid {VERSION}", failure.reason)),
+        json!(failure.log.as_deref().unwrap_or("-")),
+    )
+}
+
+/// The page of the application takes over the startup page and remembers the port for reloads
+fn ready_script(port: u16) -> String {
+    format!("sessionStorage.setItem('opensolid.api', 'http://127.0.0.1:{port}'); location.replace('/');")
 }
 
 /// The bundled runtime: beside the program on Windows, in ../lib/opensolid-desktop on Linux
@@ -65,7 +105,7 @@ fn health(port: u16) -> Result<Value, String> {
 }
 
 /// Start a server and wait until it says which port it has
-fn start(port: u16, token: &str) -> Result<(Child, u16), String> {
+fn start(port: u16, token: &str) -> Result<(Child, u16), Failure> {
     let runtime = runtime_dir().ok_or("The server is missing from this installation. Install OpenSolid again.")?;
     let mut command = Command::new(python_of(&runtime));
     command
@@ -99,13 +139,15 @@ fn start(port: u16, token: &str) -> Result<(Child, u16), String> {
         }
     });
     let deadline = Instant::now() + START_TIMEOUT;
+    let mut log = None;
     let outcome = loop {
         let Ok(line) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
-            break Err("The server did not start. See the logs in the data folder.".to_string());
+            break Err("The server did not start. See the log.".to_string());
         };
         let Some((word, payload)) = line.split_once(' ') else { continue };
         let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
         match word {
+            "OPENSOLID_LOG" => log = payload["path"].as_str().map(str::to_string),
             "OPENSOLID_READY" => break Ok(payload["port"].as_u64().unwrap_or(0) as u16),
             "OPENSOLID_FAILED" => break Err(payload["error"].as_str().unwrap_or("The server failed").to_string()),
             _ => {}
@@ -123,7 +165,7 @@ fn start(port: u16, token: &str) -> Result<(Child, u16), String> {
         Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
-            Err(e)
+            Err(Failure { reason: e, log })
         }
     }
 }
@@ -205,27 +247,22 @@ fn main() {
     let at_exit = server.clone();
     let app = tauri::Builder::default()
         .setup(move |app| {
-            let token = new_token();
-            let script = match start(0, &token) {
-                Ok((child, port)) => {
-                    *server.child.lock().expect("server lock") = Some(child);
-                    supervise(server.clone(), port, token);
-                    format!("window.__OPENSOLID_API__ = 'http://127.0.0.1:{port}';")
-                }
-                Err(e) => format!(
-                    "addEventListener('DOMContentLoaded', () => {{ document.body.replaceChildren(Object.assign(\
-                     document.createElement('pre'), {{ textContent: {}, style: 'white-space:pre-wrap;padding:24px' }})); }});",
-                    json!(format!("OpenSolid {VERSION}\n\n{e}"))
-                ),
-            };
-            let config = app.config().app.windows.first().expect("a window in tauri.conf.json").clone();
+            let mut config = app.config().app.windows.first().expect("a window in tauri.conf.json").clone();
+            // The window is there from the first moment; the server starts behind the startup page
+            config.url = WebviewUrl::App("startup.html".into());
+            let (loaded, page_loaded) = mpsc::channel();
             // Linux without XDG user folders has no "download folder": an export must still arrive somewhere
             let folder = std::env::var_os("OPENSOLID_DOWNLOAD_DIR")
                 .map(PathBuf::from)
                 .or_else(|| app.path().download_dir().ok())
                 .or_else(|| app.path().home_dir().ok().map(|home| home.join("Downloads")));
-            WebviewWindowBuilder::from_config(app, &config)?
-                .initialization_script(&script)
+            let window = WebviewWindowBuilder::from_config(app, &config)?
+                .initialization_script("window.__OPENSOLID_API__ = sessionStorage.getItem('opensolid.api') ?? undefined;")
+                .on_page_load(move |_, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished) {
+                        let _ = loaded.send(());
+                    }
+                })
                 .on_download(move |_, event| {
                     if let (DownloadEvent::Requested { destination, .. }, Some(folder)) = (event, folder.as_ref()) {
                         let name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
@@ -235,6 +272,22 @@ fn main() {
                     true
                 })
                 .build()?;
+            let server = server.clone();
+            std::thread::spawn(move || {
+                let _ = page_loaded.recv_timeout(Duration::from_secs(30));
+                let token = new_token();
+                let script = match start(0, &token) {
+                    Ok((child, port)) => {
+                        *server.child.lock().expect("server lock") = Some(child);
+                        supervise(server.clone(), port, token);
+                        ready_script(port)
+                    }
+                    Err(failure) => failure_script(&failure),
+                };
+                if let Err(e) = window.eval(&script) {
+                    eprintln!("[opensolid] {e}");
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -245,4 +298,22 @@ fn main() {
             stop(&at_exit);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_start_shows_the_reason_and_the_log_as_text() {
+        let script = failure_script(&Failure { reason: "no 'room' </script>".into(), log: Some("C:\\data\\logs\\server.log".into()) });
+        assert!(script.contains("no 'room' </script>"));
+        assert!(script.contains("\"C:\\\\data\\\\logs\\\\server.log\""));
+        assert!(failure_script(&Failure::from("x".to_string())).contains("textContent = \"-\""));
+    }
+
+    #[test]
+    fn a_ready_server_is_remembered_for_reloads() {
+        assert!(ready_script(8123).contains("'http://127.0.0.1:8123'"));
+    }
 }
