@@ -1,3 +1,4 @@
+import type { Assembly, SolveAnswer } from './assembly';
 import { can, type Permission } from './permissions';
 import { parseRetryAfter } from './retryAfter';
 import type {
@@ -258,6 +259,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  /** Calculates only: nothing is saved */
+  solveAssembly: (auth: ApiAuth, asmId: string, assembly: Assembly) =>
+    reqJson<SolveAnswer>(`/v1/assemblies/${asmId}/solve`, auth, {
+      method: 'POST',
+      body: JSON.stringify({ occurrences: assembly.occurrences, mates: assembly.mates }),
+    }),
+
   getSection: (auth: ApiAuth, asmId: string, planeOrigin: number[], planeNormal: number[]) =>
     reqJson<{
       occurrenceCount: number;
@@ -344,7 +352,7 @@ export const api = {
   openConflict: (
     auth: ApiAuth,
     artifactId: string,
-    edit: { features?: unknown[]; sketches?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
+    edit: { features?: unknown[]; sketches?: unknown; snapshot?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
   ) =>
     reqJson<ConflictItem>(`/v1/artifacts/${artifactId}/conflicts`, auth, {
       need: ['edit'],

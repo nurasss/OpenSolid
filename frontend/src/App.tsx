@@ -16,6 +16,7 @@ import {
 import { DICTS, faceText, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
 import type { Snapshot } from './lib/conflictMerge';
+import { assemblyOf, type Assembly } from './lib/assembly';
 import {
   confirmedFace,
   faceForDxf,
@@ -26,7 +27,7 @@ import {
   shownGeometry,
   type FacePick,
 } from './lib/faceSelection';
-import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './lib/outbox';
+import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { can } from './lib/permissions';
 import { isWaiting } from './lib/retryPolicy';
@@ -45,6 +46,7 @@ import type {
   TopoRef,
   TransferItem,
 } from './lib/types';
+import { AssemblyEditor } from './components/AssemblyEditor';
 import { ConflictPanel, nextAttemptText } from './components/ConflictPanel';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { RebindModal } from './components/RebindModal';
@@ -101,6 +103,8 @@ function Workspace({ session }: { session: Session | null }) {
   // What a person has picked. A highlighted face without a pick is a hint and is never sent
   const [facePick, setFacePick] = useState<FacePick | null>(null);
   const [occurrences, setOccurrences] = useState<OccurrenceItem[]>([]);
+  // Unsaved assembly changes, one per assembly, with the state each was started from
+  const [asmDrafts, setAsmDrafts] = useState<Record<string, { base: ArtifactData; now: Assembly }>>({});
   const [bomLines, setBomLines] = useState<BomLine[]>([]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
@@ -345,11 +349,13 @@ function Workspace({ session }: { session: Session | null }) {
         auth: () => (!live.current.offline && can(live.current.auth, 'edit') ? live.current.auth : null),
         change: (change) => live.current.editOutbox(change),
         deliver: (who, entry) =>
-          api.rebuildPart(who, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
-            expectedRev: entry.baseRev ?? null,
-            expectedSnapshotVersion: entry.snapshotVersion ?? null,
-            idempotencyKey: entry.idempotencyKey,
-          }),
+          entry.operationKind === 'create_revision'
+            ? api.createRevision(who, entry.artifactId, entry.body.snapshot, entry.baseRev ?? 0, entry.snapshotVersion ?? 0, entry.idempotencyKey)
+            : api.rebuildPart(who, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
+                expectedRev: entry.baseRev ?? null,
+                expectedSnapshotVersion: entry.snapshotVersion ?? null,
+                idempotencyKey: entry.idempotencyKey,
+              }),
         settled: (...result) => void live.current.handleSettled(...result),
       }),
   );
@@ -419,6 +425,55 @@ function Workspace({ session }: { session: Session | null }) {
     return true;
   };
 
+  const dropDraft = (asmId: string) =>
+    setAsmDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== asmId)));
+
+  const setAsmDraft = (next: Assembly | null) => {
+    if (!asm) return;
+    if (!next) dropDraft(asm.artifactId);
+    else setAsmDrafts((all) => ({ ...all, [asm.artifactId]: { base: all[asm.artifactId]?.base ?? asm, now: next } }));
+  };
+
+  /** A new assembly revision goes the way of every edit: stored first, then sent, never lost on refusal */
+  const submitAssembly = async (next: Assembly) => {
+    if (!asm) return;
+    if (!can(auth, 'edit')) {
+      setErrorBanner({ cause: `${dict.labelRole}: ${role}`, safety: dict.retry.notStarted, next: dict.retry.role });
+      return;
+    }
+    const base = asmDrafts[asm.artifactId]?.base ?? asm;
+    const entry = newRevisionEntry(
+      auth,
+      { projectId: asm.projectId, artifactId: asm.artifactId, baseRev: base.currentRev, snapshotVersion: base.snapshotVersion ?? 1 },
+      { ...base.snapshot, occurrences: next.occurrences, mates: next.mates },
+      'pending',
+    );
+    if (offline) {
+      editOutbox((all) => [...all, entry]);
+      dropDraft(asm.artifactId);
+      setLastMsg(`${dict.labelOfflineQueue}: +1 (${asm.artifactId})`);
+      return;
+    }
+    const outcome = await sender.submit(entry);
+    // A refusal that leaves nothing in the queue keeps the draft in front of the user
+    if (outcome !== 'refused' || loadOutbox().some((e) => e.id === entry.id)) dropDraft(asm.artifactId);
+    if (outcome === 'waiting') setLastMsg(`${dict.labelOfflineQueue}: +1 (${asm.artifactId})`);
+    if (outcome !== 'saved') return;
+    await refreshProjectState();
+    setLastMsg(`${dict.mates.saved}: ${asm.artifactId}`);
+  };
+
+  const handleCreateAssembly = async () => {
+    if (!projectId) return;
+    const title = `${dict.mates.assembly} ${artifacts.filter((a) => a.kind === 'assembly').length + 1}`;
+    try {
+      const created = await api.createArtifact(auth, projectId, { kind: 'assembly', title, snapshot: { occurrences: [], mates: [] } });
+      await refreshProjectState(projectId, activePartId, created.artifactId);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
   /** Asks for an attempt now. A pause set by the server and a lost session still apply. */
   const handleResend = async (entry: OutboxEntry) => {
     if (entry.status === 'failed') {
@@ -441,7 +496,10 @@ function Workspace({ session }: { session: Session | null }) {
     try {
       const res = await api.resolveConflict(auth, c, action, key, merged);
       editOutbox((all) => all.filter((e) => e.conflictId !== c.conflictId));
-      await refreshProjectState(c.projectId, res.newArtifactId ?? c.artifactId);
+      const target = res.newArtifactId ?? c.artifactId;
+      // The new or merged document may be an assembly, which has its own selection
+      const isAsm = artifacts.some((a) => a.artifactId === c.artifactId && a.kind === 'assembly');
+      await refreshProjectState(c.projectId, isAsm ? undefined : target, isAsm ? target : undefined);
       setLastMsg(
         res.newArtifactId
           ? `${dict.conflict.copied}: ${res.newArtifactId}`
@@ -491,6 +549,11 @@ function Workspace({ session }: { session: Session | null }) {
         : e,
     );
   const attentionCount = openConflicts.length + preservedEntries.length;
+  const queuedAsm = ownEntries.find((e) => e.artifactId === asm?.artifactId && e.operationKind === 'create_revision' && isWaiting(e));
+  const queuedSnapshot = useMemo(
+    () => (queuedAsm ? assemblyOf(queuedAsm.body.snapshot as ArtifactData['snapshot']) : null),
+    [queuedAsm?.id], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const handleLoadDemo = async (): Promise<boolean> => {
     try {
@@ -895,6 +958,9 @@ function Workspace({ session }: { session: Session | null }) {
           >
             <Scissors size={13} /> {dict.modeSection}
           </button>
+          <button className={`btn btn-sm ${mode === 'assembly' ? 'btn-active' : ''}`} data-testid="mode-assembly" onClick={() => setMode('assembly')}>
+            <Layers size={13} /> {dict.mates.mode}
+          </button>
         </nav>
 
         <div className="os-toolbar-group">
@@ -1122,6 +1188,25 @@ function Workspace({ session }: { session: Session | null }) {
               locale={locale}
               initialSketch={part?.snapshot?.sketches ? Object.values(part.snapshot.sketches)[0] : null}
               onApplyProfileToPart={(kind, prof, dist, sk) => void handleApplySketchProfile(kind, prof, dist, sk)}
+              onError={handleProblem}
+            />
+          ) : mode === 'assembly' ? (
+            <AssemblyEditor
+              key={asm?.artifactId ?? 'none'}
+              auth={auth}
+              dict={dict}
+              locale={locale}
+              units={units}
+              asm={asm}
+              assemblies={artifacts.filter((a) => a.kind === 'assembly')}
+              parts={allParts}
+              canEdit={can(auth, 'edit')}
+              draft={(asm && asmDrafts[asm.artifactId]) || null}
+              queued={queuedSnapshot}
+              onDraft={setAsmDraft}
+              onSave={(next) => void submitAssembly(next)}
+              onSelect={(id) => void refreshProjectState(projectId, activePartId, id)}
+              onCreate={() => void handleCreateAssembly()}
               onError={handleProblem}
             />
           ) : !part ? (

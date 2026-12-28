@@ -1,6 +1,8 @@
 import { facePlace, type LengthUnit } from '../lib/faceSelection';
 import type { FaceSummary } from '../lib/types';
 
+import { MATES_EN, MATES_KK, MATES_RU, type MateDict } from './mates';
+
 export type Locale = 'ru' | 'kk' | 'en';
 
 export interface ConflictDict {
@@ -139,6 +141,7 @@ export interface Dict {
   conflictTitle: string;
   lwwForbiddenNote: string;
   conflict: ConflictDict;
+  mates: MateDict;
   kkGlyphSample: string;
   syncStatusOnline: string;
   syncStatusOffline: string;
@@ -244,6 +247,7 @@ export const RU: Dict = {
     notStarted: 'Ничего не изменено и не отправлено.',
     role: 'Выберите роль с правом изменения. Правки в очереди сохранены и ждут.',
   },
+  mates: MATES_RU,
   conflict: {
     none: 'Открытых конфликтов нет',
     author: 'Автор правки',
@@ -394,6 +398,7 @@ export const KK: Dict = {
     notStarted: 'Ештеңе өзгертілген жоқ және жіберілген жоқ.',
     role: 'Өзгерту құқығы бар рөлді таңдаңыз. Кезектегі түзетулер сақталған және күтуде.',
   },
+  mates: MATES_KK,
   conflict: {
     none: 'Ашық қақтығыс жоқ',
     author: 'Түзету авторы',
@@ -544,6 +549,7 @@ export const EN: Dict = {
     notStarted: 'Nothing was changed or sent.',
     role: 'Choose a role that may edit. Queued edits are kept and waiting.',
   },
+  mates: MATES_EN,
   conflict: {
     none: 'No open conflicts',
     author: 'Edited by',

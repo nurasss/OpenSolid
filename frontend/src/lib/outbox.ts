@@ -132,3 +132,17 @@ export function newRebuildEntry(
     status,
   };
 }
+
+/** A new revision of an assembly: the same queue, keys and conflict rules as an edit of a part */
+export function newRevisionEntry(
+  auth: Pick<ApiAuth, 'orgId' | 'userId'>,
+  target: { projectId: string; artifactId: string; baseRev: number; snapshotVersion: number },
+  snapshot: unknown,
+  status: OutboxEntry['status'],
+): OutboxEntry {
+  return {
+    ...newRebuildEntry(auth, target, { snapshot }, status),
+    operationKind: 'create_revision',
+    path: `/v1/artifacts/${target.artifactId}/revisions`,
+  };
+}
