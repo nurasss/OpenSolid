@@ -22,7 +22,7 @@ PART = "/v1/parts/part_plate_01"
 @pytest.fixture
 def client():
     # Refuse to reset a database other than the one created in our temporary directory.
-    if engine.url.get_backend_name() != "sqlite" or engine.url.database != str(root / "local.db"):
+    if engine.url.get_backend_name() != "sqlite" or Path(engine.url.database or "") != root / "local.db":
         pytest.fail("Expected the isolated SQLite test database")
     Base.metadata.drop_all(engine)
     with TestClient(app) as c:

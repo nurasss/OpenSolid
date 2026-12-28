@@ -88,6 +88,8 @@ def _python(code: str, *args: str, cwd: Path = BACKEND, **env: str) -> subproces
 
 
 def _interrupt(db: Path, how: str, marker: str, *command: str) -> None:
+    if how == "kill" and os.name == "nt":
+        pytest.skip("Windows has no SIGKILL")
     res = _python(INTERRUPT, how, marker, *command, DATABASE_URL=f"sqlite:///{db}")
     if how == "kill":
         assert res.returncode == -signal.SIGKILL, res.stderr

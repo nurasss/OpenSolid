@@ -393,7 +393,7 @@ def test_server_lost_during_trial_restore(case: Case, tmp_path: Path) -> None:
 
 @needs_pg
 @pytest.mark.parametrize("stage", ["dump", "trial"])
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGKILL", 9)])
 def test_interrupted_backup_keeps_latest(case: Case, tmp_path: Path, stage: str, number: signal.Signals) -> None:
     assert case.backup().returncode == 0
     before, source = case.latest(), _state(case.url)

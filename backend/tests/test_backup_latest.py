@@ -21,6 +21,9 @@ from test_ops_backup import ROOT, _fill, _run, backup_tool, needs_pg
 from test_pg_backup_data import Case, _refused, _wait, case, filled  # noqa: F401
 from test_schema_check import _sql
 
+# The tool takes file locks and makes links that Windows does not give; these call it without the shell scripts
+needs_posix = pytest.mark.skipif(os.name == "nt", reason="backups need Linux or macOS; Windows copies are stage 4 (SLD-OPS-WIN)")
+
 MARK = "МАРКЕР-5d1e"
 # Runs the real tool and stops or spoils one step of it. A stop creates the file `mark` and waits for `mark`.go
 DRIVER = """
@@ -131,6 +134,7 @@ def _end(proc: subprocess.Popen[str]) -> tuple[int, str]:
 
 
 # ---------------- One process at a time ----------------
+@needs_posix
 def test_simultaneous_backups_both_succeed(site: Site, tmp_path: Path) -> None:
     site.out.mkdir()
     (tmp_path / "alias").symlink_to(site.out)
@@ -141,6 +145,7 @@ def test_simultaneous_backups_both_succeed(site: Site, tmp_path: Path) -> None:
     assert _run("restore_verify.sh", str(site.out / "latest.tar.gz")).returncode == 0
 
 
+@needs_posix
 def test_older_snapshot_never_replaces_a_newer_one(site: Site) -> None:
     older = site.held("snapshot")
     with sqlite3.connect(site.data / "opensolid.db") as conn:
@@ -172,6 +177,7 @@ def test_waiting_is_limited_and_ends_with_the_holder(site: Site) -> None:
 
 
 # ---------------- Names and latest.tar.gz ----------------
+@needs_posix
 def test_foreign_file_is_never_replaced(site: Site) -> None:
     proc = site.held("publish")
     taken = Path(str(next(site.out.glob("opensolid-backup-*.sha256"))).removesuffix(".sha256"))
@@ -196,6 +202,7 @@ def test_latest_changed_by_another_program_is_left(site: Site) -> None:
 
 
 # ---------------- The finished archive is what counts ----------------
+@needs_posix
 @pytest.mark.parametrize("prior", [True, False])
 @pytest.mark.parametrize(("point", "code"), [("bit", 1), ("sum_wrong", 1), ("sum_fails", 2)])
 def test_damage_while_writing(site: Site, point: str, code: int, prior: bool) -> None:
@@ -211,7 +218,7 @@ def test_damage_while_writing(site: Site, point: str, code: int, prior: bool) ->
         assert _run("restore_verify.sh", str(newest)).returncode == 1
 
 
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGKILL])
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGKILL", 9)])
 @pytest.mark.parametrize("point", ["snapshot", "publish", "published", "check", "latest"])
 def test_stop_at_any_step(site: Site, point: str, number: signal.Signals) -> None:
     assert site.backup().returncode == 0

@@ -147,7 +147,7 @@ def _all_rows() -> list[Any]:
 
 
 def _areas(dxf: bytes) -> tuple[list[float], list[float]]:
-    space = ezdxf.read(io.StringIO(dxf.decode())).modelspace()
+    space = ezdxf.read(io.StringIO(dxf.decode().replace("\r\n", "\n"))).modelspace()
     result: dict[str, list[float]] = {"OUTER_CONTOUR": [], "INNER_CUTOUTS": []}
     for line in space.query("LWPOLYLINE"):
         assert line.closed
