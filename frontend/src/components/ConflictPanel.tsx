@@ -4,6 +4,7 @@ import { formatDateAlmaty, type Dict, type Locale } from '../i18n';
 import { diffSnapshots, mergeSnapshots, type DiffRow, type Side, type Snapshot } from '../lib/conflictMerge';
 import type { ConflictItem, OutboxEntry, ProjectItem } from '../lib/types';
 import { damagedRecords } from '../lib/outbox';
+import { explainStored } from '../lib/serverText';
 
 interface ConflictPanelProps {
   dict: Dict;
@@ -181,7 +182,7 @@ function PreservedEdit({ entry: e, dict, locale, projects, onCompare, onResend, 
         <br />
         rev {e.baseRev ?? '—'}/{e.snapshotVersion ?? '—'}
         {e.createdAtUtc && ` · ${formatDateAlmaty(e.createdAtUtc, locale)}`}
-        {e.lastError && <><br />{e.lastError}</>}
+        {e.lastError && <><br />{explainStored(locale, e.lastError)}</>}
         {waiting && <><br /><span data-testid="edit-next">{nextAttemptText(e, dict, locale)}</span></>}
         {e.status === 'failed' && <><br />{dict.retry.gaveUp}</>}
       </div>

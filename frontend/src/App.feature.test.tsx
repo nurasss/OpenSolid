@@ -68,7 +68,7 @@ it('shows the size of the selected operation and drops unfinished input', async 
 it('keeps the save status in the chosen language', async () => {
   await click('Сохранить');
   const status = () => [...host.querySelectorAll('strong')].find((n) => /^(Запись|Save):/.test(n.textContent!))!.parentElement!.textContent!;
-  const language = host.querySelector<HTMLSelectElement>('[aria-label="Language"]')!;
+  const language = host.querySelector<HTMLSelectElement>('[data-testid="language"]')!;
   await act(async () => {
     language.value = 'en';
     language.dispatchEvent(new Event('change', { bubbles: true }));

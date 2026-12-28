@@ -262,23 +262,23 @@ export function SketchEditor2D({
       {/* Toolbar */}
       <div className="os-row" style={{ background: '#fff', padding: 8, borderRadius: 6, border: '1px solid var(--border)' }}>
         <button className="btn btn-sm" onClick={() => { const d = { id: 'sk_empty', points: {}, lines: {}, circles: {}, constraints: [] }; setDoc(d); setProfiles([]); setConflicts([]); setStatus('EMPTY'); }}>
-          Empty
+          {dict.ui.empty}
         </button>
         <button className="btn btn-sm" onClick={() => { const d = RECT_PRESET(); setDoc(d); void solveNow(d); }}>
-          Rect
+          {dict.ui.rect}
         </button>
         <button className="btn btn-sm" onClick={() => { const d = L_PRESET(); setDoc(d); void solveNow(d); }}>
-          L-Polygon
+          {dict.ui.lShape}
         </button>
         <button className="btn btn-sm" onClick={() => { const d = CIRCLE_PRESET(); setDoc(d); void solveNow(d); }}>
-          Circle
+          {dict.ui.circle}
         </button>
         <button className="btn btn-primary btn-sm" data-testid="sketch-solve-btn" onClick={() => void solveNow(doc)}>
-          {dict.btnRebuild} / Solve
+          {dict.btnRebuild} / {dict.ui.solve}
         </button>
         <span className={`badge ${status === 'CONFLICT' ? 'badge-err' : dof === 0 && status === 'FULLY_CONSTRAINED' ? 'badge-ok' : 'badge-warn'}`} data-testid="sketch-dof-badge">
           {status === 'CONFLICT' ? <AlertTriangle size={12} /> : <CheckCircle2 size={12} />}
-          {dict.labelDof}: {dof} ({status})
+          {dict.labelDof}: {dof} ({dict.ui.states[status] ?? status})
         </span>
       </div>
 
@@ -287,8 +287,8 @@ export function SketchEditor2D({
       {conflicts.length > 0 && (
         <div className="os-error-banner" role="alert" data-testid="sketch-conflict-banner">
           <div>
-            <strong>MUS Conflict Group: {conflicts.join(', ')}</strong>
-            <div>{message}</div>
+            <strong>{dict.ui.conflictGroup}: <span className="os-mono">{conflicts.join(', ')}</span></strong>
+            <div>{dict.ui.sketchConflict || message}</div>
           </div>
         </div>
       )}
@@ -299,7 +299,7 @@ export function SketchEditor2D({
           viewBox={`${minX} ${vbY} ${vbW} ${vbH}`}
           style={{ width: '96%', height: '100%', maxHeight: 290, cursor: 'crosshair' }}
           role="img"
-          aria-label="Arbitrary 2D parametric sketch canvas"
+          aria-label={dict.ui.canvas}
           onClick={handleSvgClick}
         >
           {/* Filled preview for closed polygon profiles */}
@@ -377,61 +377,61 @@ export function SketchEditor2D({
       {/* Arbitrary Entity & Constraint Builders */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
         <div className="os-section" style={{ marginBottom: 0 }}>
-          <div className="os-section-title">Points / Lines / Circles</div>
+          <div className="os-section-title">{dict.ui.primitives}</div>
           <div className="os-row" style={{ marginBottom: 4 }}>
-            <input className="input input-mono" style={{ width: 52 }} value={ptX} onChange={(e) => setPtX(e.target.value)} aria-label="Point X" placeholder="X" />
-            <input className="input input-mono" style={{ width: 52 }} value={ptY} onChange={(e) => setPtY(e.target.value)} aria-label="Point Y" placeholder="Y" />
-            <label style={{ fontSize: 11 }}><input type="checkbox" checked={ptFixed} onChange={(e) => setPtFixed(e.target.checked)} /> Fix</label>
-            <button className="btn btn-sm" onClick={addPoint}><Plus size={11} /> Pt</button>
+            <input className="input input-mono" style={{ width: 52 }} value={ptX} onChange={(e) => setPtX(e.target.value)} aria-label={dict.ui.pointX} placeholder="X" />
+            <input className="input input-mono" style={{ width: 52 }} value={ptY} onChange={(e) => setPtY(e.target.value)} aria-label={dict.ui.pointY} placeholder="Y" />
+            <label style={{ fontSize: 11 }}><input type="checkbox" checked={ptFixed} onChange={(e) => setPtFixed(e.target.checked)} /> {dict.ui.fix}</label>
+            <button className="btn btn-sm" onClick={addPoint}><Plus size={11} /> {dict.ui.point}</button>
           </div>
           <div className="os-row" style={{ marginBottom: 4 }}>
-            <select className="select" value={lnP1 || ptIds[0] || ''} onChange={(e) => setLnP1(e.target.value)} aria-label="Line start point">
+            <select className="select" value={lnP1 || ptIds[0] || ''} onChange={(e) => setLnP1(e.target.value)} aria-label={dict.ui.lineStart}>
               {ptIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
-            <select className="select" value={lnP2 || ptIds[1] || ''} onChange={(e) => setLnP2(e.target.value)} aria-label="Line end point">
+            <select className="select" value={lnP2 || ptIds[1] || ''} onChange={(e) => setLnP2(e.target.value)} aria-label={dict.ui.lineEnd}>
               {ptIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
-            <button className="btn btn-sm" onClick={addLine}><Plus size={11} /> Line</button>
+            <button className="btn btn-sm" onClick={addLine}><Plus size={11} /> {dict.ui.line}</button>
           </div>
           <div className="os-row">
-            <select className="select" value={circCenter || ptIds[0] || ''} onChange={(e) => setCircCenter(e.target.value)} aria-label="Circle center">
+            <select className="select" value={circCenter || ptIds[0] || ''} onChange={(e) => setCircCenter(e.target.value)} aria-label={dict.ui.circleCenter}>
               {ptIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
-            <input className="input input-mono" style={{ width: 48 }} value={circR} onChange={(e) => setCircR(e.target.value)} aria-label="Circle radius" placeholder="R" />
-            <button className="btn btn-sm" onClick={addCircle}><Plus size={11} /> Circle</button>
+            <input className="input input-mono" style={{ width: 48 }} value={circR} onChange={(e) => setCircR(e.target.value)} aria-label={dict.ui.circleRadius} placeholder="R" />
+            <button className="btn btn-sm" onClick={addCircle}><Plus size={11} /> {dict.ui.circle}</button>
           </div>
         </div>
 
         <div className="os-section" style={{ marginBottom: 0 }}>
-          <div className="os-section-title">Constraints ({doc.constraints.length})</div>
+          <div className="os-section-title">{dict.ui.constraints} ({doc.constraints.length})</div>
           <div className="os-row" style={{ marginBottom: 4 }}>
-            <select className="select" value={conKind} onChange={(e) => setConKind(e.target.value as SketchConstraintItem['kind'])} aria-label="Constraint kind">
+            <select className="select" value={conKind} onChange={(e) => setConKind(e.target.value as SketchConstraintItem['kind'])} aria-label={dict.ui.constraintKind}>
               {(['horizontal', 'vertical', 'perpendicular', 'parallel', 'length', 'distance', 'radius', 'diameter', 'equal_length', 'angle'] as const).map((k) => (
-                <option key={k} value={k}>{k}</option>
+                <option key={k} value={k}>{dict.ui.kinds[k] ?? k}</option>
               ))}
             </select>
-            <select className="select" value={conE1 || allEntityIds[0] || ''} onChange={(e) => setConE1(e.target.value)} aria-label="Constraint entity 1">
+            <select className="select" value={conE1 || allEntityIds[0] || ''} onChange={(e) => setConE1(e.target.value)} aria-label={dict.ui.entity1}>
               {allEntityIds.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
             {['coincident', 'perpendicular', 'parallel', 'equal_length', 'angle'].includes(conKind) && (
-              <select className="select" value={conE2 || allEntityIds[1] || ''} onChange={(e) => setConE2(e.target.value)} aria-label="Constraint entity 2">
+              <select className="select" value={conE2 || allEntityIds[1] || ''} onChange={(e) => setConE2(e.target.value)} aria-label={dict.ui.entity2}>
                 {allEntityIds.map((id) => <option key={id} value={id}>{id}</option>)}
               </select>
             )}
-            <input className="input input-mono" style={{ width: 52 }} value={conVal} onChange={(e) => setConVal(e.target.value)} aria-label="Constraint value" />
-            <select className="select" value={conUnit} onChange={(e) => setConUnit(e.target.value)} aria-label="Constraint unit">
+            <input className="input input-mono" style={{ width: 52 }} value={conVal} onChange={(e) => setConVal(e.target.value)} aria-label={dict.ui.value} />
+            <select className="select" value={conUnit} onChange={(e) => setConUnit(e.target.value)} aria-label={dict.ui.constraintUnit}>
               <option value="mm">mm</option>
               <option value="cm">cm</option>
               <option value="m">m</option>
-              <option value="deg">deg</option>
+              <option value="deg">{dict.ui.deg}</option>
             </select>
-            <button className="btn btn-sm" onClick={addConstraint}><Plus size={11} /> Add</button>
+            <button className="btn btn-sm" onClick={addConstraint}><Plus size={11} /> {dict.ui.add}</button>
           </div>
           <div style={{ maxHeight: 72, overflowY: 'auto', fontSize: 10 }}>
             {doc.constraints.map((c) => (
               <div key={c.id} className="os-row" style={{ justifyContent: 'space-between', color: conflicts.includes(c.id) ? 'var(--err)' : undefined }}>
-                <span className="os-mono">{c.id}: {c.kind}({c.entityIds.join(',')}) {c.value ?? ''} {c.value != null ? c.unit : ''}</span>
-                <button className="btn btn-sm" style={{ padding: '1px 4px' }} onClick={() => setDoc((d) => ({ ...d, constraints: d.constraints.filter((x) => x.id !== c.id) }))} aria-label={`Delete constraint ${c.id}`}>
+                <span className="os-mono">{c.id}: {dict.ui.kinds[c.kind] ?? c.kind} ({c.entityIds.join(',')}) {c.value ?? ''} {c.value != null ? c.unit : ''}</span>
+                <button className="btn btn-sm" style={{ padding: '1px 4px' }} onClick={() => setDoc((d) => ({ ...d, constraints: d.constraints.filter((x) => x.id !== c.id) }))} aria-label={`${dict.ui.deleteConstraint} ${c.id}`}>
                   <Trash2 size={10} />
                 </button>
               </div>
@@ -440,17 +440,17 @@ export function SketchEditor2D({
         </div>
 
         <div className="os-section" style={{ marginBottom: 0 }}>
-          <div className="os-section-title">3D Feature From Sketch ({profiles.length} profiles)</div>
+          <div className="os-section-title">{dict.ui.fromSketch} ({dict.ui.profiles}: {profiles.length})</div>
           <div className="os-row" style={{ marginBottom: 6 }}>
-            <label className="os-kv-key" htmlFor="sk-ext-dist">Dist (mm)</label>
+            <label className="os-kv-key" htmlFor="sk-ext-dist">{dict.ui.dist}</label>
             <input id="sk-ext-dist" className="input input-mono" style={{ width: 64 }} value={extrudeDist} onChange={(e) => setExtrudeDist(e.target.value)} />
           </div>
           <div className="os-row">
             <button className="btn btn-primary btn-sm" data-testid="sketch-extrude-btn" disabled={profiles.length === 0 || status === 'CONFLICT'} onClick={() => applyFirstProfile('extrude')}>
-              Extrude → Part
+              {dict.ui.extrudeToPart}
             </button>
             <button className="btn btn-sm" disabled={profiles.length === 0 || status === 'CONFLICT'} onClick={() => applyFirstProfile('cut')}>
-              Cut → Part
+              {dict.ui.cutToPart}
             </button>
           </div>
         </div>

@@ -40,7 +40,7 @@ export function RebindModal({ diagnostic, availableFaces, units, locale, dict, o
         <p>{dict.rebindBody}</p>
         <p className="badge badge-warn">{dict.noCentroidWarning}</p>
         <div className="os-section" style={{ marginTop: 10 }}>
-          <div className="os-section-title">Feature: <span className="os-mono">{diagnostic.featureId}</span></div>
+          <div className="os-section-title">{dict.ui.rebindFeature}: <span className="os-mono">{diagnostic.featureId}</span></div>
           {candidates.map((c) => (
             <label key={c.canonical} style={{ display: 'flex', gap: 8, padding: '6px 4px', cursor: 'pointer' }}>
               <input

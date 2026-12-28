@@ -28,6 +28,7 @@ import {
   type FacePick,
 } from './lib/faceSelection';
 import { loadDrafts, saveDraft } from './lib/drafts';
+import { explainNetwork, explainProblem } from './lib/serverText';
 import { changeOutbox, damagedRecords, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { can } from './lib/permissions';
@@ -123,8 +124,6 @@ function Workspace({ session }: { session: Session | null }) {
 
   const [offline, setOffline] = useState<boolean>(loadOffline);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => changeOutbox((all) => all).entries);
-  // Which label, not its text: the text follows the language chosen now
-  const [saveLabel, setSaveLabel] = useState<'labelSaved' | 'labelAutosaved'>('labelAutosaved');
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
 
   const dict = DICTS[locale];
@@ -157,36 +156,21 @@ function Workspace({ session }: { session: Session | null }) {
     return () => clearInterval(t);
   }, []);
 
-  // Autosave indicator (<= 30s per OPS-11)
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (part) {
-        try {
-          localStorage.setItem(`opensolid_autosave_${auth.orgId}_${auth.userId}_${part.artifactId}`, JSON.stringify(part.snapshot));
-          setSaveLabel('labelAutosaved');
-        } catch {
-          // ignore
-        }
-      }
-    }, 25000);
-    return () => clearInterval(t);
-  }, [part, auth, dict.labelAutosaved]);
-
   const handleProblem = useCallback((err: unknown) => {
     if (err instanceof ApiProblemError) {
       setErrorBanner({
-        cause: `${err.problem.code}: ${err.problem.detail}`,
-        safety: 'Last valid revision preserved untouched.',
-        next: err.problem.allowedAction,
+        cause: `${err.problem.code}: ${explainProblem(locale, err.problem.code, err.problem.detail)}`,
+        safety: dict.ui.safetyKept,
+        next: locale === 'en' ? err.problem.allowedAction : dict.ui.checkAndRetry,
       });
     } else if (err instanceof Error) {
       setErrorBanner({
-        cause: err.message,
-        safety: 'Local workspace preserved.',
-        next: 'Verify inputs and retry.',
+        cause: err instanceof TypeError ? explainNetwork(locale) : err.message,
+        safety: dict.ui.safetyLocal,
+        next: dict.ui.checkAndRetry,
       });
     }
-  }, []);
+  }, [dict, locale]);
 
   const conflictRequest = useRef(0);
   const refreshConflicts = useCallback(async () => {
@@ -303,7 +287,6 @@ function Workspace({ session }: { session: Session | null }) {
           if (outdated()) return;
           setAuditLogs(logs);
         }
-        setSaveLabel('labelSaved');
       } catch (err) {
         if (!outdated()) handleProblem(err);
       }
@@ -323,7 +306,9 @@ function Workspace({ session }: { session: Session | null }) {
       if (!direct) await refreshProjectState();
       return;
     }
-    const cause = err instanceof ApiProblemError ? `${err.problem.code}: ${err.problem.detail}` : String(err);
+    const cause = err instanceof ApiProblemError
+      ? `${err.problem.code}: ${explainProblem(locale, err.problem.code, err.problem.detail)}`
+      : explainNetwork(locale);
     if (outcome === 'waiting') {
       // Later attempts are visible in the queue and must not cover the workspace again
       if (entry.status === 'paused_auth') {
@@ -478,14 +463,19 @@ function Workspace({ session }: { session: Session | null }) {
     setLastMsg(`${dict.mates.saved}: ${asm.artifactId}`);
   };
 
+  // Until the new assembly is on the screen, the controls still belong to the previous one and stay off
+  const [creatingAssembly, setCreatingAssembly] = useState(false);
   const handleCreateAssembly = async () => {
-    if (!projectId) return;
+    if (!projectId || creatingAssembly) return;
+    setCreatingAssembly(true);
     const title = `${dict.mates.assembly} ${artifacts.filter((a) => a.kind === 'assembly').length + 1}`;
     try {
       const created = await api.createArtifact(auth, projectId, { kind: 'assembly', title, snapshot: { occurrences: [], mates: [] } });
       await refreshProjectState(projectId, activePartId, created.artifactId);
     } catch (err) {
       handleProblem(err);
+    } finally {
+      setCreatingAssembly(false);
     }
   };
 
@@ -563,6 +553,8 @@ function Workspace({ session }: { session: Session | null }) {
         ? { ...e, lastError: dict.conflict.closed }
         : e,
     );
+  // "Saved" is said only when nothing waits on this device (SLD-UI-REST)
+  const unsent = Object.keys(asmDrafts).length > 0 || ownEntries.length > 0;
   const attentionCount = openConflicts.length + preservedEntries.length + damagedRecords().length;
   const queuedAsm = ownEntries.find((e) => e.artifactId === asm?.artifactId && e.operationKind === 'create_revision' && isWaiting(e));
   const queuedSnapshot = useMemo(
@@ -587,7 +579,7 @@ function Workspace({ session }: { session: Session | null }) {
       const created = await api.createProject(auth, { name, defaultUnit: units });
       setNewProjectName('');
       await refreshProjectState(created.projectId);
-      setLastMsg(`Created empty project: ${created.name}`);
+      setLastMsg(`${dict.ui.createdProject}: ${created.name}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -607,7 +599,7 @@ function Workspace({ session }: { session: Session | null }) {
       setNewPartTitle('');
       await refreshProjectState(projectId, created.artifactId);
       setMode(initialFeatures.length > 0 ? 'solid' : 'sketch');
-      setLastMsg(`Created part: ${created.title}`);
+      setLastMsg(`${dict.ui.createdPart}: ${created.title}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -633,7 +625,7 @@ function Workspace({ session }: { session: Session | null }) {
       try {
         const res = await api.rebuildPart(auth, part.artifactId, updated, true);
         const m = res.metrics as { volumeMm3?: number } | undefined;
-        setLastMsg(`Preview ${featureId}=${heightMm}mm → ${m?.volumeMm3 ?? '?'} mm³ (not saved)`);
+        setLastMsg(`${dict.ui.previewed}: ${featureId}=${heightMm} mm → ${m?.volumeMm3 ?? '?'} mm³`);
       } catch (err) {
         handleProblem(err);
       }
@@ -754,7 +746,7 @@ function Workspace({ session }: { session: Session | null }) {
       await api.rebindPart(auth, part.artifactId, featureId, faceRef);
       setRebindOpen(false);
       await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`Rebound ${featureId} -> ${faceRef.canonical}`);
+      setLastMsg(`${dict.ui.rebound}: ${featureId} → ${faceRef.canonical}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -801,7 +793,7 @@ function Workspace({ session }: { session: Session | null }) {
         }
       }
       downloadBlob(blob, filename);
-      setLastMsg(`Exported ${filename}${face ? ` (${face.topoRef.canonical})` : ''}`);
+      setLastMsg(`${dict.ui.exported}: ${filename}${face ? ` (${face.topoRef.canonical})` : ''}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -811,7 +803,7 @@ function Workspace({ session }: { session: Session | null }) {
     setOccurrences((prev) =>
       prev.map((o) => (o.occurrenceId === occId ? { ...o, visible: !o.visible } : o)),
     );
-    setLastMsg(`Visibility toggled for ${occId} (BOM unchanged)`);
+    setLastMsg(`${dict.ui.visibility}: ${occId}`);
   };
 
   const handleAddOccurrence = async (partId: string, partRev: number) => {
@@ -819,7 +811,7 @@ function Workspace({ session }: { session: Session | null }) {
     try {
       await api.addOccurrence(auth, asm.artifactId, { partId, partRev });
       await refreshProjectState(projectId, activePartId, asm.artifactId);
-      setLastMsg(`Added occurrence ${partId}@r${partRev}`);
+      setLastMsg(`${dict.ui.addedOccurrence}: ${partId}@r${partRev}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -875,7 +867,7 @@ function Workspace({ session }: { session: Session | null }) {
       }
       await api.proposeTransfer(auth, env);
       await refreshProjectState(projectId, part.artifactId, activeAsmId);
-      setLastMsg(`Proposed route ${routeId} (verified payload)`);
+      setLastMsg(`${dict.ui.proposedRoute}: ${routeId}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -899,7 +891,7 @@ function Workspace({ session }: { session: Session | null }) {
       await handleExportFormat(cmd);
     } else if (cmd === 'demo' || cmd === 's01' || cmd.startsWith('rect')) {
       if (!(await handleLoadDemo())) return;
-      setLastMsg('Loaded SLD-S01 (48 000 mm³, 3 loops)');
+      setLastMsg(`${dict.ui.loadedSample}: SLD-S01`);
     } else if (cmd === 'section') {
       setMode('section');
       if (asm) {
@@ -913,7 +905,7 @@ function Workspace({ session }: { session: Session | null }) {
     } else if (cmd === 'bom') {
       setInspectorTab('bom');
     } else {
-      setLastMsg(`Unknown command: ${cmd}`);
+      setLastMsg(`${dict.ui.unknownCommand}: ${cmd}`);
     }
   };
 
@@ -950,18 +942,19 @@ function Workspace({ session }: { session: Session | null }) {
           <div className="os-brand-mark" aria-hidden="true">OS</div>
           <div>
             <h1>OpenSolid</h1>
-            <span className="os-brand-sub">{dict.appSubtitle} v1.1</span>
+            <span className="os-brand-sub">{dict.appSubtitle} • v1.2.0</span>
           </div>
         </div>
 
-        <nav className="os-toolbar-group" aria-label="Workspace modes">
-          <button className={`btn btn-sm ${mode === 'solid' ? 'btn-active' : ''}`} onClick={() => setMode('solid')}>
+        <nav className="os-toolbar-group" aria-label={dict.ui.modes}>
+          <button className={`btn btn-sm ${mode === 'solid' ? 'btn-active' : ''}`} data-testid="mode-solid" onClick={() => setMode('solid')}>
             <Box size={13} /> {dict.modeSolid}
           </button>
-          <button className={`btn btn-sm ${mode === 'sketch' ? 'btn-active' : ''}`} onClick={() => setMode('sketch')}>
+          <button className={`btn btn-sm ${mode === 'sketch' ? 'btn-active' : ''}`} data-testid="mode-sketch" onClick={() => setMode('sketch')}>
             <Layers size={13} /> {dict.modeSketch}
           </button>
           <button
+            data-testid="mode-section"
             className={`btn btn-sm ${mode === 'section' ? 'btn-active' : ''}`}
             onClick={async () => {
               setMode('section');
@@ -981,7 +974,7 @@ function Workspace({ session }: { session: Session | null }) {
         <div className="os-toolbar-group">
           <select
             className="select"
-            aria-label="Active project"
+            aria-label={dict.ui.project}
             value={projectId}
             onChange={(e) => void refreshProjectState(e.target.value)}
           >
@@ -1009,7 +1002,7 @@ function Workspace({ session }: { session: Session | null }) {
         <div className="os-toolbar-group">
           <select
             className="select"
-            aria-label="Language"
+            data-testid="language" aria-label={dict.ui.language}
             value={locale}
             onChange={(e) => setLocale(e.target.value as Locale)}
           >
@@ -1073,10 +1066,10 @@ function Workspace({ session }: { session: Session | null }) {
               <input
                 className="input"
                 style={{ flex: 1, minWidth: 80 }}
-                placeholder="New part name..."
+                placeholder={dict.ui.newPartPlaceholder}
                 value={newPartTitle}
                 onChange={(e) => setNewPartTitle(e.target.value)}
-                aria-label="New part title"
+                aria-label={dict.ui.newPartTitle}
               />
               <button className="btn btn-sm" data-testid="new-part-btn" onClick={() => void handleCreateNewPart([])}>
                 <Plus size={11} /> Part
@@ -1084,8 +1077,8 @@ function Workspace({ session }: { session: Session | null }) {
             </div>
             {allParts.length > 0 && (
               <>
-                <div className="os-tree-group-label">Parts ({allParts.length})</div>
-                <ul className="os-tree" role="tree" aria-label="Project parts">
+                <div className="os-tree-group-label">{dict.ui.parts} ({allParts.length})</div>
+                <ul className="os-tree" role="tree" data-testid="project-parts" aria-label={dict.ui.projectParts}>
                   {allParts.map((ap) => (
                     <li
                       key={ap.artifactId}
@@ -1120,7 +1113,7 @@ function Workspace({ session }: { session: Session | null }) {
                       <span className="os-tree-label os-mono">{feat.featureId}</span>
                       <span className={`badge ${feat.state === 'VALID' ? 'badge-ok' : 'badge-err'}`}>
                         {feat.state === 'VALID' ? <CheckCircle2 size={10} /> : <AlertTriangle size={10} />}
-                        {feat.state}
+                        {dict.ui.states[feat.state] ?? feat.state}
                       </span>
                     </li>
                   ))}
@@ -1184,7 +1177,7 @@ function Workspace({ session }: { session: Session | null }) {
         </aside>
 
         {/* Center: Viewport / Arbitrary Sketch / Empty State + Keyboard Command Bar */}
-        <section className="os-viewport-pane" aria-label="Primary CAD workspace">
+        <section className="os-viewport-pane" aria-label={dict.ui.workspace}>
           {errorBanner && (
             <div className="os-error-banner" role="alert">
               <div>
@@ -1217,7 +1210,7 @@ function Workspace({ session }: { session: Session | null }) {
               asm={asm}
               assemblies={artifacts.filter((a) => a.kind === 'assembly')}
               parts={allParts}
-              canEdit={can(auth, 'edit')}
+              canEdit={can(auth, 'edit') && !creatingAssembly}
               draft={(asm && asmDrafts[asm.artifactId]) || null}
               queued={queuedSnapshot}
               onDraft={setAsmDraft}
@@ -1233,7 +1226,7 @@ function Workspace({ session }: { session: Session | null }) {
               <p style={{ maxWidth: 420, color: 'var(--ink-secondary)' }}>{dict.emptyBody}</p>
               <div className="os-row">
                 <button className="btn btn-primary" data-testid="empty-start-sketch-btn" onClick={() => setMode('sketch')}>
-                  <Layers size={14} /> Open 2D Sketch Editor
+                  <Layers size={14} /> {dict.ui.openSketch}
                 </button>
                 <button
                   className="btn"
@@ -1294,11 +1287,12 @@ function Workspace({ session }: { session: Session | null }) {
                     zIndex: 5,
                   }}
                 >
-                  Section cuts: <strong>{sectionSummary.cutOccurrenceCount}</strong> • {formatLocaleNumber(sectionSummary.elapsedMs, locale, 1)} ms
+                  {dict.ui.sectionCuts}: <strong>{sectionSummary.cutOccurrenceCount}</strong> • {formatLocaleNumber(sectionSummary.elapsedMs, locale, 1)} {dict.ui.milliseconds}
                 </div>
               )}
 
               <Viewport3D
+                label={dict.ui.viewport}
                 mesh={part?.mesh}
                 selectedFaceRef={picked?.topoRef.canonical ?? null}
                 hintFaceRef={hint?.topoRef.canonical ?? null}
@@ -1409,7 +1403,7 @@ function Workspace({ session }: { session: Session | null }) {
 
       {/* Bottom Status Bar */}
       <footer className="os-statusbar">
-        <span><strong>{dict.labelSaveState}:</strong> {dict[saveLabel]}</span>
+        <span data-testid="save-state" data-unsent={unsent}><strong>{dict.labelSaveState}:</strong> {unsent ? dict.ui.notSent : dict.labelSaved}</span>
         <span>
           <strong>{dict.labelUnits}:</strong>{' '}
           <select

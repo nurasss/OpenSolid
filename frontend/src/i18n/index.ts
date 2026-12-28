@@ -3,6 +3,8 @@ import type { FaceSummary } from '../lib/types';
 
 import { MATES_EN, MATES_KK, MATES_RU, type MateDict } from './mates';
 
+import { UI_EN, UI_KK, UI_RU, type UiDict } from './ui';
+
 export type Locale = 'ru' | 'kk' | 'en';
 
 export interface ConflictDict {
@@ -74,6 +76,7 @@ export interface FaceDict {
 }
 
 export interface Dict {
+  ui: UiDict;
   face: FaceDict;
   retry: RetryDict;
   appSubtitle: string;
@@ -157,6 +160,7 @@ export interface Dict {
 }
 
 export const RU: Dict = {
+  ui: UI_RU,
   appSubtitle: 'Параметрические детали и сборки • Волна 5',
   modeSolid: '3D Тело',
   modeSketch: '2D Эскиз',
@@ -310,6 +314,7 @@ export const RU: Dict = {
 };
 
 export const KK: Dict = {
+  ui: UI_KK,
   appSubtitle: 'Параметрлік бөлшектер мен құрастырулар • 5-толқын',
   modeSolid: '3D Дене',
   modeSketch: '2D Эскиз',
@@ -463,6 +468,7 @@ export const KK: Dict = {
 };
 
 export const EN: Dict = {
+  ui: UI_EN,
   appSubtitle: 'Parametric Parts & Assemblies • Wave 5',
   modeSolid: '3D Solid',
   modeSketch: '2D Sketch',

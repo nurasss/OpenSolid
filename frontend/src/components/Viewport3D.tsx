@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { MeshPayload } from '../lib/types';
 
 interface Viewport3DProps {
+  label: string;
   mesh?: MeshPayload | null;
   selectedFaceRef: string | null;
   /** Only drawn, paler than a selected face. */
@@ -22,6 +23,7 @@ export function Viewport3D({
   sectionEnabled,
   sectionZ,
   highlightError,
+  label,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -229,7 +231,7 @@ export function Viewport3D({
     <div
       ref={containerRef}
       style={{ width: '100%', height: '100%' }}
-      aria-label="3D parametric solid viewport"
+      aria-label={label}
       data-testid="viewport-3d"
     />
   );

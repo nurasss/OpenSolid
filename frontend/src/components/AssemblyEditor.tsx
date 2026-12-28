@@ -355,6 +355,7 @@ export function AssemblyEditor(props: Props) {
         <>
           <div className="os-canvas-wrap os-asm-view">
             <Viewport3D
+              label={dict.ui.viewport}
               mesh={scene}
               selectedFaceRef={nameOfSide(form?.[picking ?? 'A'])}
               hintFaceRef={nameOfSide(form?.[picking === 'B' ? 'A' : 'B'])}
@@ -412,7 +413,7 @@ export function AssemblyEditor(props: Props) {
                   <div key={`${i.mateId}:${i.side}`} className="os-asm-issue" data-testid="mate-issue" data-mate={i.mateId} data-side={i.side}>
                     <strong className="os-mono">{i.mateId}</strong> · {t.side} {i.side} · <span className="os-mono">{i.occurrenceId} · {i.faceRef}</span>
                     <div>{t.reasons[i.reason] ?? i.reason}</div>
-                    <details><summary>{i.reason}</summary>{i.detail}</details>
+                    <details><summary className="os-mono">{i.reason}</summary>{locale === 'en' && i.detail}</details>
                     {editable && (
                       <div className="os-row">
                         {i.candidates.map((c) => (

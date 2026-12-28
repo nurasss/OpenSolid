@@ -92,7 +92,7 @@ const run = async (command: string) => {
 };
 const pick = (ref: string) => act(async () => host.querySelector<HTMLElement>(`[data-face="${ref}"]`)!.click());
 const open = async (id: string, wait = true) => {
-  const item = [...host.querySelectorAll<HTMLElement>('[aria-label="Project parts"] li')].find((li) => li.textContent!.includes(id))!;
+  const item = [...host.querySelectorAll<HTMLElement>('[data-testid="project-parts"] li')].find((li) => li.textContent!.includes(id))!;
   await act(async () => item.click());
   if (wait) await settle();
 };
