@@ -90,3 +90,17 @@ def test_a_solved_plane_is_not_tilted_beyond_the_model_tolerance(kind: str) -> N
         normal = r.transforms["B"].to_matrix()[:3, :3] @ END["normal"]
         worst = max(worst, math.hypot(normal[0], normal[1]))
     assert worst < 1e-4  # 0.01 mm on 100 mm
+
+
+# ---------------- A part that only has to slide is not thrown about (SLD-MATE-FAR) ----------------
+@pytest.mark.parametrize("kind", ["coincident_plane", "parallel_plane", "coaxial"])
+@pytest.mark.parametrize("start", [(120, 0, 0), (-400, 250, 90), (30, 300, -200)])
+def test_a_distant_part_is_mated_without_being_spun(kind: str, start: tuple[float, float, float]) -> None:
+    face = {"point": [49.0, 25.0, 12.0], "normal": [0.0, 0.0, 1.0]}
+    under = {"point": [49.0, 25.0, 0.0], "normal": [0.0, 0.0, -1.0]}
+    r = _solve(_mates(kind, ref_a=face, ref_b=under), RigidTransform(*start))
+    assert r.status == "SOLVED", r.message
+    turned = r.transforms["B"]
+    assert max(abs(turned.rx), abs(turned.ry), abs(turned.rz)) < 1e-3, turned
+    if kind == "coincident_plane":
+        assert [turned.tx, turned.ty, turned.tz] == pytest.approx([start[0], start[1], 12.0], abs=1e-2)

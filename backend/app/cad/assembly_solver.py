@@ -28,6 +28,10 @@ _DIRECTED = ("coincident_plane", "offset_plane", "parallel_plane", "coaxial")
 # Below this cosine the starting pose says nothing about which way round a part is meant to sit
 _UNDECIDED = 0.1
 _STEP = 1e-6
+# Among all poses that satisfy the mates the one nearest to the start is taken: a very weak pull towards it, per mm of
+# shift and per radian of turn. A radian costs as much as 10 000 mm, because a turn about the part origin moves a distant
+# face more cheaply than a shift does. Without the pull the free directions drift by the noise of the derivatives.
+_STAY_SHIFT, _STAY_TURN = 1e-6, 1e-2
 
 
 @dataclass
@@ -369,15 +373,21 @@ def _solve_mate_subset(
             )
         return out
 
-    def fun(x: np.ndarray) -> np.ndarray:
+    stay = np.tile([_STAY_SHIFT] * 3 + [_STAY_TURN] * 3, len(free_ids))
+
+    def of_mates(x: np.ndarray) -> np.ndarray:
         tfs = unpack(x)
         res: list[float] = []
         for m in mates:
             res.extend(_mate_residuals(m, tfs, bodies, occ_map, sides))
         return np.array(res, dtype=float) if res else np.zeros(1)
 
-    sol = least_squares(fun, x0, method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=600)
-    max_r = float(np.max(np.abs(sol.fun))) if sol.fun.size else 0.0
+    def fun(x: np.ndarray) -> np.ndarray:
+        return np.concatenate([of_mates(x), stay * (x - x0)])
+
+    scale = np.tile([1.0, 1.0, 1.0] + [1e-3] * 3, len(free_ids))
+    sol = least_squares(fun, x0, method="trf", x_scale=scale, ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=600)
+    max_r = float(np.max(np.abs(of_mates(sol.x))))
     return unpack(sol.x), max_r
 
 
