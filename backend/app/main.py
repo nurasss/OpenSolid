@@ -183,7 +183,8 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Trace-Id", "ETag", "X-Face-Ref", "X-Face-Selection"],
+    # The desktop window is another origin than its server: a header not listed here is invisible to the interface
+    expose_headers=["X-Trace-Id", "ETag", "X-Face-Ref", "X-Face-Selection", "Content-Disposition", "Retry-After", "Date"],
 )
 
 register_exception_handlers(app)

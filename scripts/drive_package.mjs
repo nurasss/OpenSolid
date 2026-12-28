@@ -1,6 +1,8 @@
 // Drives the interface of an installed (or unpacked) OpenSolid package: new part, STEP and DXF export.
+// Stage "crash" kills the server with the command in OPENSOLID_KILL_COMMAND and waits for the restarted one.
 // Windows: node drive_package.mjs cdp <debugging port> <out dir> [new|reopen]
 // Linux:   node drive_package.mjs webdriver <tauri-driver URL> <out dir> [new|reopen] <application path>
+import { execSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -46,6 +48,12 @@ async function cdp() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     },
+    // Real input: without it Chromium saves only the first download of a page
+    gesture: async () => {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, x: 3, y: 3, button: 'left', clickCount: 1 });
+      }
+    },
     screenshot: async () => (await send('Page.captureScreenshot')).data,
     close: async () => ws.close(),
   };
@@ -74,6 +82,11 @@ async function webdriver() {
       if (r.e) throw new Error(r.e);
       return r.v;
     },
+    gesture: () => call('POST', `${base}/actions`, {
+      actions: [{ type: 'pointer', id: 'mouse', actions: [
+        { type: 'pointerMove', x: 3, y: 3, duration: 0 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+      ] }],
+    }),
     screenshot: () => call('GET', `${base}/screenshot`),
     close: () => call('DELETE', base),
   };
@@ -98,6 +111,7 @@ const clickText = async (text) => {
 const text = (selector) => driver.evaluate(`document.querySelector(${js(selector)})?.textContent ?? null`);
 const command = async (value) => {
   await present('[data-testid="cmd-input"]');
+  await driver.gesture();
   await driver.evaluate(`(() => {
     const input = document.querySelector('[data-testid="cmd-input"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${js(value)});
@@ -130,6 +144,13 @@ try {
     await click('[data-face$=":face:top"]');
     await command('dxf');
     await sleep(3000);
+    report.status = await driver.evaluate('document.querySelector("footer")?.textContent ?? null');
+  } else if (stage === 'crash') {
+    execSync(process.env.OPENSOLID_KILL_COMMAND);
+    const answers = () => driver.evaluate("fetch(window.__OPENSOLID_API__ + '/healthz').then((r) => r.ok, () => false)");
+    await retry('server is down', async () => !(await answers()), 20);
+    report.restarted = await retry('server is back', answers, 60);
+    report.after = await driver.evaluate("fetch(window.__OPENSOLID_API__ + '/healthz').then((r) => r.json())");
   } else {
     report.volume = await retry('volume', () => text('[data-testid="volume-value"]')).catch(() => null);
     report.body = (await text('body')).slice(0, 600);

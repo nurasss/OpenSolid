@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -68,3 +69,15 @@ def test_the_server_starts_on_its_own_port_and_ends_with_its_shell(tmp_path: Pat
             assert server.wait(timeout=30) == 0
         finally:
             server.kill()
+
+
+def test_the_window_sees_every_header_the_interface_reads() -> None:
+    """The names of downloaded files and the pause of Retry-After come from headers (found on the Windows package)."""
+    from starlette.middleware.cors import CORSMiddleware
+
+    from app.main import app
+
+    client = (BACKEND.parent / "frontend" / "src" / "lib" / "api.ts").read_text(encoding="utf-8")
+    read = set(re.findall(r"headers\.get\('([^']+)'\)", client))
+    cors = next(m for m in app.user_middleware if m.cls is CORSMiddleware)
+    assert read and read <= set(cors.kwargs["expose_headers"])
