@@ -1518,6 +1518,17 @@ def api_get_bom(
     }
 
 
+def _part_rev(value: Any, principal: Principal) -> int:
+    """A revision number is a whole number; a fraction or a boolean is refused, not rounded."""
+    text = str(value) if type(value) is int else value
+    if isinstance(text, str) and text.isascii() and text.isdigit() and len(text) <= 9:
+        return int(text)
+    raise ProblemError(
+        422, "INVALID_PART_REVISION", "Part revision is not a number", f"partRev is {value!r:.40}, not a whole number.",
+        "Send partRev as the number of an existing revision.", trace_id=principal.trace_id,
+    )
+
+
 @app.post("/v1/assemblies/{artifact_id}/occurrences", status_code=201)
 def api_add_occurrence(
     artifact_id: str,
@@ -1530,7 +1541,7 @@ def api_add_occurrence(
     rev_row = _get_latest_revision(db, art)
     _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "add_occurrence")
     part_id = str(payload["partId"])
-    part_rev = int(payload.get("partRev", 1))
+    part_rev = _part_rev(payload.get("partRev", 1), principal)
     part_art, _ = _load_part_revision_or_404(db, principal, part_id, part_rev)
     snap = dict(rev_row.snapshot)
     occs = list(snap.get("occurrences", []))
@@ -1576,7 +1587,7 @@ def api_update_occurrence(
         raise ProblemError(404, "OCCURRENCE_NOT_FOUND", "Occurrence not found", f"'{occ_id}' not found.", "Check occurrence ID.", trace_id=principal.trace_id)
     moved = False
     if "partRev" in payload:
-        new_rev = int(payload["partRev"])
+        new_rev = _part_rev(payload["partRev"], principal)
         _load_part_revision_or_404(db, principal, found["partId"], new_rev)
         moved = new_rev != int(found.get("partRev", 1))
         found["partRev"] = new_rev
