@@ -40,3 +40,7 @@ ops/backups/
 # OS
 .DS_Store
 Thumbs.db
+
+# Build tools and staged runtime (scripts/bundle_runtime.py)
+.tools/
+build/

@@ -1,9 +1,11 @@
-"""Generate SPDX 2.3 SBOM listing Python and npm dependencies (CI-01)."""
+"""Generate SPDX 2.3 SBOM from the Python, npm and Rust lock files (CI-01). Usage: generate_sbom.py [out.json]"""
 
 from __future__ import annotations
 
-import importlib.metadata as md
 import json
+import re
+import sys
+import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,43 +13,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _package(ecosystem: str, supplier: str, purl: str, name: str, version: str) -> dict[str, object]:
+    safe = "".join(c for c in name if c.isalnum())
+    return {
+        "SPDXID": f"SPDXRef-{ecosystem}-{safe}-{version}",
+        "name": name,
+        "versionInfo": version,
+        "downloadLocation": "NOASSERTION",
+        "supplier": f"Organization: {supplier}",
+        "externalRefs": [{
+            "referenceCategory": "PACKAGE-MANAGER",
+            "referenceType": "purl",
+            "referenceLocator": f"pkg:{purl}/{name}@{version}",
+        }],
+    }
+
+
+def locked_packages() -> list[dict[str, object]]:
+    """What the three lock files fix, not what happens to be installed on the machine that runs this."""
+    python = re.findall(r"^([A-Za-z0-9_.\-]+)==([^ ;\\]+)", (ROOT / "backend" / "requirements.lock").read_text(encoding="utf-8"), re.M)
+    packages = [_package("Py", "PyPI", "pypi", name.lower(), version) for name, version in sorted(python)]
+    npm = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    used = {(path.split("node_modules/")[-1], entry["version"]) for path, entry in npm.items() if path and not entry.get("dev")}
+    packages += [_package("Npm", "npm", "npm", name, version) for name, version in sorted(used)]
+    cargo = tomllib.loads((ROOT / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    packages += [_package("Cargo", "crates.io", "cargo", p["name"], p["version"]) for p in cargo if "source" in p]
+    return packages
+
+
 def main() -> None:
-    out_path = ROOT / "qa" / "reports" / "sbom.spdx.json"
+    out_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "qa" / "reports" / "sbom.spdx.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    packages = []
-
-    for dist in sorted(md.distributions(), key=lambda d: d.metadata["Name"].lower()):
-        name = dist.metadata["Name"]
-        ver = dist.version
-        packages.append({
-            "SPDXID": f"SPDXRef-Py-{''.join(c for c in name if c.isalnum())}-{ver}",
-            "name": name,
-            "versionInfo": ver,
-            "downloadLocation": "NOASSERTION",
-            "supplier": "Organization: PyPI",
-            "externalRefs": [{
-                "referenceCategory": "PACKAGE-MANAGER",
-                "referenceType": "purl",
-                "referenceLocator": f"pkg:pypi/{name.lower()}@{ver}",
-            }],
-        })
-
-    pkg_json = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
-    for section in ("dependencies", "devDependencies"):
-        for name, ver in sorted(pkg_json.get(section, {}).items()):
-            safe = "".join(c for c in name if c.isalnum())
-            packages.append({
-                "SPDXID": f"SPDXRef-Npm-{safe}",
-                "name": name,
-                "versionInfo": ver,
-                "downloadLocation": "NOASSERTION",
-                "supplier": "Organization: npm",
-                "externalRefs": [{
-                    "referenceCategory": "PACKAGE-MANAGER",
-                    "referenceType": "purl",
-                    "referenceLocator": f"pkg:npm/{name}@{ver.lstrip('^~')}",
-                }],
-            })
+    packages = locked_packages()
 
     sbom = {
         "spdxVersion": "SPDX-2.3",

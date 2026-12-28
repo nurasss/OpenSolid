@@ -1,0 +1,15 @@
+# What the server imports when it runs. Versions are fixed in requirements.lock; after a change here run
+# scripts/lock_requirements.sh and commit both files.
+alembic
+cadquery-ocp==8.0.1.2.0
+cryptography
+ezdxf
+fastapi
+numpy
+psutil
+psycopg[binary]
+pydantic
+python-multipart
+scipy
+sqlalchemy
+uvicorn[standard]

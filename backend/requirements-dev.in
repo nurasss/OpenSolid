@@ -1,0 +1,6 @@
+# Checks only; nothing here goes into a package or an image
+-r requirements.in
+httpx
+mypy
+pytest
+ruff
