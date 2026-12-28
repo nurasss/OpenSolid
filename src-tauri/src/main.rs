@@ -219,14 +219,17 @@ fn main() {
                 ),
             };
             let config = app.config().app.windows.first().expect("a window in tauri.conf.json").clone();
+            // Linux without XDG user folders has no "download folder": an export must still arrive somewhere
             let folder = std::env::var_os("OPENSOLID_DOWNLOAD_DIR")
                 .map(PathBuf::from)
-                .or_else(|| app.path().download_dir().ok());
+                .or_else(|| app.path().download_dir().ok())
+                .or_else(|| app.path().home_dir().ok().map(|home| home.join("Downloads")));
             WebviewWindowBuilder::from_config(app, &config)?
                 .initialization_script(&script)
                 .on_download(move |_, event| {
                     if let (DownloadEvent::Requested { destination, .. }, Some(folder)) = (event, folder.as_ref()) {
                         let name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
+                        let _ = std::fs::create_dir_all(folder);
                         *destination = download_target(folder, &name);
                     }
                     true
