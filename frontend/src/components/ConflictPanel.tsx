@@ -3,6 +3,7 @@ import { AlertTriangle, Copy, GitMerge, RefreshCw } from 'lucide-react';
 import { formatDateAlmaty, type Dict, type Locale } from '../i18n';
 import { diffSnapshots, mergeSnapshots, type DiffRow, type Side, type Snapshot } from '../lib/conflictMerge';
 import type { ConflictItem, OutboxEntry, ProjectItem } from '../lib/types';
+import { damagedRecords } from '../lib/outbox';
 
 interface ConflictPanelProps {
   dict: Dict;
@@ -40,12 +41,27 @@ function useBusy(): [boolean, (job: () => Promise<void>) => void] {
   ];
 }
 
+function saveFile(records: string[]) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' }));
+  link.download = 'opensolid-unreadable-queue.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
+
 export function ConflictPanel(props: ConflictPanelProps) {
   const { dict, conflicts, entries } = props;
+  const damaged = damagedRecords();
   return (
     <div className="os-section" data-testid="conflict-panel">
       <div className="os-section-title">{dict.conflictTitle}</div>
       <p className="os-conflict-note">{dict.lwwForbiddenNote}</p>
+      {damaged.length > 0 && (
+        <div className="os-conflict" role="alert" data-testid="damaged-records">
+          <span className="os-conflict-note">{dict.conflict.damaged}: {damaged.length}</span>
+          <button className="btn btn-sm" data-testid="damaged-save" onClick={() => saveFile(damaged)}>{dict.conflict.damagedSave}</button>
+        </div>
+      )}
       {conflicts.length === 0 && entries.length === 0 && (
         <span className="os-conflict-note">{dict.conflict.none}</span>
       )}

@@ -35,6 +35,8 @@ export interface ConflictDict {
   keptNext: string;
   notStored: string;
   notStoredNext: string;
+  damaged: string;
+  damagedSave: string;
   closed: string;
   merged: string;
   copied: string;
@@ -278,6 +280,8 @@ export const RU: Dict = {
     keptNext: 'Сравните версии во вкладке ревизий и выберите, что сохранить.',
     notStored: 'Правка не записана в хранилище браузера и пропадёт при закрытии окна.',
     notStoredNext: 'Освободите место в хранилище и не закрывайте окно.',
+    damaged: 'Записи очереди, которые не удалось прочитать, отложены отдельно и не отправляются',
+    damagedSave: 'Сохранить в файл',
     closed: 'Конфликт уже закрыт в другом окне',
     merged: 'Слияние сохранено',
     copied: 'Копия сохранена',
@@ -429,6 +433,8 @@ export const KK: Dict = {
     keptNext: 'Нұсқалар қойындысында салыстырып, не сақталатынын таңдаңыз.',
     notStored: 'Түзету браузер қоймасына жазылмады, терезе жабылса жоғалады.',
     notStoredNext: 'Қоймада орын босатыңыз және терезені жаппаңыз.',
+    damaged: 'Оқылмаған кезек жазбалары бөлек сақталды және жіберілмейді',
+    damagedSave: 'Файлға сақтау',
     closed: 'Қақтығыс басқа терезеде жабылған',
     merged: 'Біріктіру сақталды',
     copied: 'Көшірме сақталды',
@@ -580,6 +586,8 @@ export const EN: Dict = {
     keptNext: 'Compare the versions in the revisions tab and choose what to save.',
     notStored: 'The edit was not written to browser storage and will be lost when the window closes.',
     notStoredNext: 'Free up storage space and keep this window open.',
+    damaged: 'Queue records that could not be read are kept apart and are not sent',
+    damagedSave: 'Save to a file',
     closed: 'The conflict was already closed in another window',
     merged: 'Merge saved',
     copied: 'Copy saved',

@@ -1,0 +1,62 @@
+"""LOC-03 and LOC-04 in the browser: unsent work and an unreadable queue outlive the window."""
+
+from __future__ import annotations
+
+from playwright.sync_api import expect
+from test_conflict_recovery import OUTBOX, Stand, stand
+
+__all__ = ["stand"]
+expect.set_options(timeout=60000)
+
+
+def test_an_assembly_being_edited_comes_back_after_the_window_is_lost(stand: Stand) -> None:
+    a = stand.open()
+    a.get_by_test_id("mode-assembly").click()
+    a.get_by_test_id("asm-new").click()
+    expect(a.get_by_test_id("asm-occurrence")).to_have_count(0)
+    for _ in range(3):
+        a.get_by_test_id("asm-add-part").select_option(index=1)
+        a.get_by_test_id("asm-add").click()
+    expect(a.get_by_test_id("asm-occurrence")).to_have_count(3)
+    expect(a.get_by_test_id("asm-unsaved")).to_be_visible()
+    title = a.evaluate("document.querySelector('[data-testid=asm-occurrence]').dataset.occurrence")
+
+    assembly = a.get_by_test_id("asm-select").input_value()
+
+    b = stand.restart(a)  # nothing was saved: no revision, only the draft
+    b.get_by_test_id("mode-assembly").click()
+    b.get_by_test_id("asm-select").select_option(assembly)
+    expect(b.get_by_test_id("asm-occurrence")).to_have_count(3)
+    expect(b.get_by_test_id("asm-unsaved")).to_be_visible()
+    assert b.evaluate("document.querySelector('[data-testid=asm-occurrence]').dataset.occurrence") == title
+    assert not stand.page_errors and not stand.server_errors
+
+
+def test_an_unsent_sketch_comes_back_after_the_window_is_lost(stand: Stand) -> None:
+    a = stand.open()
+    a.get_by_role("button", name="Эскиз", exact=False).first.click()
+    a.get_by_role("button", name="Empty", exact=True).click()
+    drawn = a.locator("svg circle")
+    before = drawn.count()
+    a.get_by_role("button", name="Circle", exact=False).first.click()
+    expect(drawn).not_to_have_count(before)
+    kept = drawn.count()
+
+    b = stand.restart(a)
+    b.get_by_role("button", name="Эскиз", exact=False).first.click()
+    expect(b.locator("svg circle")).to_have_count(kept)
+    assert not stand.page_errors
+
+
+def test_a_damaged_queue_is_shown_and_can_be_saved(stand: Stand) -> None:
+    a = stand.open()
+    a.evaluate(f"localStorage.setItem('{OUTBOX}', '{{broken')")
+    a.reload()
+    expect(a.get_by_test_id("volume-value")).to_be_visible()
+    a.get_by_test_id("conflict-indicator").click()
+    expect(a.get_by_test_id("damaged-records")).to_contain_text(": 1")
+    with a.expect_download() as saved:
+        a.get_by_test_id("damaged-save").click()
+    with open(saved.value.path(), encoding="utf-8") as f:
+        assert f.read().count("{broken") == 1
+    assert not stand.page_errors

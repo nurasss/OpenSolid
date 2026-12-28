@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { loadDraft, saveDraft } from '../lib/drafts';
 import { AlertTriangle, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { api, type ApiAuth } from '../lib/api';
 import type { Dict, Locale } from '../i18n';
@@ -17,6 +18,8 @@ interface SketchEditor2DProps {
   dict: Dict;
   locale: Locale;
   initialSketch?: SketchDoc | null;
+  /** What the unsent sketch belongs to: the part it was opened for */
+  draftKey: string;
   onApplyProfileToPart: (
     kind: 'extrude' | 'cut',
     profile: SketchProfile,
@@ -97,10 +100,22 @@ export function SketchEditor2D({
   dict,
   locale,
   initialSketch,
+  draftKey,
   onApplyProfileToPart,
   onError,
 }: SketchEditor2DProps) {
-  const [doc, setDoc] = useState<SketchDoc>(() => initialSketch ?? RECT_PRESET());
+  // The unsent sketch comes back after the editor, or the window, was closed; not over a newer saved sketch
+  const [start] = useState(() => {
+    const saved = initialSketch ?? RECT_PRESET();
+    const base = JSON.stringify(initialSketch ?? null);
+    const draft = loadDraft<{ base: string; doc: SketchDoc }>(auth, 'sketch', draftKey);
+    return { base, doc: draft?.base === base ? draft.doc : saved };
+  });
+  const [doc, setDoc] = useState<SketchDoc>(start.doc);
+  const [unstored, setUnstored] = useState(false);
+  useEffect(() => {
+    if (doc !== start.doc) setUnstored(!saveDraft(auth, 'sketch', draftKey, { base: start.base, doc }));
+  }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
   const [status, setStatus] = useState<string>('READY');
   const [dof, setDof] = useState<number>(0);
   const [conflicts, setConflicts] = useState<string[]>([]);
@@ -266,6 +281,8 @@ export function SketchEditor2D({
           {dict.labelDof}: {dof} ({status})
         </span>
       </div>
+
+      {unstored && <div className="os-error-banner" role="alert" data-testid="draft-not-stored">{dict.conflict.notStored} {dict.conflict.notStoredNext}</div>}
 
       {conflicts.length > 0 && (
         <div className="os-error-banner" role="alert" data-testid="sketch-conflict-banner">

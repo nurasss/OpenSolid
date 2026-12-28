@@ -54,25 +54,53 @@ function normalizeEntry(raw: Partial<OutboxEntry>): OutboxEntry {
   };
 }
 
-function readStored(): OutboxEntry[] {
+/** Records the client cannot read. They are kept here, apart, so that writing the queue never destroys them */
+export const DAMAGED_KEY = 'opensolid_offline_outbox_damaged_v1';
+
+export function damagedRecords(): string[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const out: OutboxEntry[] = [];
-    for (const item of parsed) {
-      if (item && typeof item === 'object') {
-        const norm = normalizeEntry(item as Partial<OutboxEntry>);
-        if (!seen.has(norm.idempotencyKey)) {
-          seen.add(norm.idempotencyKey);
-          out.push(norm);
-        }
-      }
-    }
-    return out;
+    const kept = JSON.parse(localStorage.getItem(DAMAGED_KEY) || '[]');
+    return Array.isArray(kept) ? kept.filter((x): x is string => typeof x === 'string') : [];
   } catch {
     return [];
   }
+}
+
+function keepDamaged(raw: string): boolean {
+  const kept = damagedRecords();
+  if (kept.includes(raw)) return true;
+  try {
+    localStorage.setItem(DAMAGED_KEY, JSON.stringify([...kept, raw]));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `blocked`: storage holds something unreadable that could not be copied aside, so it must not be written over */
+function readStored(): { entries: OutboxEntry[]; blocked: boolean } {
+  const raw = localStorage.getItem(OUTBOX_KEY);
+  let parsed: unknown = [];
+  try {
+    parsed = JSON.parse(raw || '[]');
+  } catch {
+    parsed = null;
+  }
+  const readable = Array.isArray(parsed) && parsed.every((item) => item && typeof item === 'object' && !Array.isArray(item));
+  const blocked = !readable && raw !== null && !keepDamaged(raw);
+  if (!Array.isArray(parsed)) return { entries: [], blocked };
+  const seen = new Set<string>();
+  const entries: OutboxEntry[] = [];
+  for (const item of parsed) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const norm = normalizeEntry(item as Partial<OutboxEntry>);
+      if (!seen.has(norm.idempotencyKey)) {
+        seen.add(norm.idempotencyKey);
+        entries.push(norm);
+      }
+    }
+  }
+  return { entries, blocked };
 }
 
 type Change = (entries: OutboxEntry[]) => OutboxEntry[];
@@ -81,7 +109,7 @@ type Change = (entries: OutboxEntry[]) => OutboxEntry[];
 let unsaved: Change[] = [];
 
 export function loadOutbox(): OutboxEntry[] {
-  return unsaved.reduce((entries, change) => change(entries), readStored());
+  return unsaved.reduce((entries, change) => change(entries), readStored().entries);
 }
 
 /**
@@ -94,6 +122,7 @@ export function changeOutbox(change: Change): {
 } {
   const entries = change(loadOutbox());
   try {
+    if (readStored().blocked) throw new Error('unreadable queue without a copy');
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries));
     unsaved = [];
     return { entries, saved: true };

@@ -27,7 +27,8 @@ import {
   shownGeometry,
   type FacePick,
 } from './lib/faceSelection';
-import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
+import { loadDrafts, saveDraft } from './lib/drafts';
+import { changeOutbox, damagedRecords, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { can } from './lib/permissions';
 import { isWaiting } from './lib/retryPolicy';
@@ -426,13 +427,26 @@ function Workspace({ session }: { session: Session | null }) {
     return true;
   };
 
-  const dropDraft = (asmId: string) =>
+  // A draft is in storage from the first change and comes back after the window is closed or lost (LOC-03)
+  useEffect(() => {
+    setAsmDrafts(loadDrafts<{ base: ArtifactData; now: Assembly }>(auth, 'asm'));
+  }, [auth.orgId, auth.userId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dropDraft = (asmId: string) => {
+    saveDraft(auth, 'asm', asmId, null);
     setAsmDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== asmId)));
+  };
 
   const setAsmDraft = (next: Assembly | null) => {
     if (!asm) return;
     if (!next) dropDraft(asm.artifactId);
-    else setAsmDrafts((all) => ({ ...all, [asm.artifactId]: { base: all[asm.artifactId]?.base ?? asm, now: next } }));
+    else {
+      const draft = { base: asmDrafts[asm.artifactId]?.base ?? asm, now: next };
+      if (!saveDraft(auth, 'asm', asm.artifactId, draft)) {
+        setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
+      }
+      setAsmDrafts((all) => ({ ...all, [asm.artifactId]: draft }));
+    }
   };
 
   /** A new assembly revision goes the way of every edit: stored first, then sent, never lost on refusal */
@@ -549,7 +563,7 @@ function Workspace({ session }: { session: Session | null }) {
         ? { ...e, lastError: dict.conflict.closed }
         : e,
     );
-  const attentionCount = openConflicts.length + preservedEntries.length;
+  const attentionCount = openConflicts.length + preservedEntries.length + damagedRecords().length;
   const queuedAsm = ownEntries.find((e) => e.artifactId === asm?.artifactId && e.operationKind === 'create_revision' && isWaiting(e));
   const queuedSnapshot = useMemo(
     () => (queuedAsm ? assemblyOf(queuedAsm.body.snapshot as ArtifactData['snapshot']) : null),
@@ -1184,9 +1198,11 @@ function Workspace({ session }: { session: Session | null }) {
 
           {mode === 'sketch' ? (
             <SketchEditor2D
+              key={`${auth.userId}:${part?.artifactId ?? 'new'}`}
               auth={auth}
               dict={dict}
               locale={locale}
+              draftKey={part?.artifactId ?? 'new'}
               initialSketch={part?.snapshot?.sketches ? Object.values(part.snapshot.sketches)[0] : null}
               onApplyProfileToPart={(kind, prof, dist, sk) => void handleApplySketchProfile(kind, prof, dist, sk)}
               onError={handleProblem}
