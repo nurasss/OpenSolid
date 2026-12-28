@@ -96,7 +96,9 @@ const driver = await (kind === 'cdp' ? cdp() : webdriver());
 const js = (value) => JSON.stringify(value);
 const present = (selector) => retry(selector, () => driver.evaluate(`!!document.querySelector(${js(selector)})`));
 const click = async (selector) => {
-  await present(selector);
+  // A click on a disabled button does nothing: wait until it can be pressed
+  await retry(selector, () => driver.evaluate(`document.querySelector(${js(selector)})?.disabled === false
+    || (!!document.querySelector(${js(selector)}) && !('disabled' in document.querySelector(${js(selector)})))`));
   await driver.evaluate(
     `document.querySelector(${js(selector)}).dispatchEvent(new MouseEvent('click', { bubbles: true }))`,
   );
