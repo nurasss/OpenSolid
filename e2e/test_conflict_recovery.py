@@ -282,7 +282,12 @@ def test_copy_keeps_my_version_and_leaves_the_server_part_alone(stand: Stand) ->
 def test_dropping_my_edit_needs_separate_confirmation(stand: Stand) -> None:
     s = stand
     a = refused_14_against_13(s)
+    # The notice and the server's part arrive after the panel and move what is below them: a click made before
+    # that lands next to the choice. A person chooses on a screen that has come to rest
+    expect(a.get_by_role("alert").first).to_contain_text("Ваша правка сохранена")
+    expect(a.get_by_test_id("volume-value")).to_have_text(re.compile(r"62\s400,0"))
     a.get_by_test_id("conflict-server").click()
+    expect(a.get_by_test_id("conflict-server").locator("input")).to_be_checked()
     expect(a.get_by_test_id("conflict-merge")).to_be_disabled()
     a.get_by_test_id("conflict-drop-local").check()
     a.get_by_test_id("conflict-merge").click()

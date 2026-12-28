@@ -92,3 +92,17 @@ def test_add_waits_while_a_new_assembly_is_being_made(stand: Stand) -> None:
     expect(rows).to_have_count(0)
     expect(a.get_by_test_id("asm-add")).to_be_enabled()
     assert not stand.page_errors
+
+
+def test_a_queued_edit_that_local_storage_lost_comes_back(stand: Stand) -> None:
+    a = stand.open()
+    a.get_by_test_id("offline-toggle").click()
+    a.get_by_test_id("cmd-input").fill("height 14")
+    a.get_by_test_id("cmd-input").press("Enter")
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
+    a.wait_for_timeout(300)  # the copy is committed within milliseconds
+    # What a crash does to a desktop web view: localStorage had not reached the disk
+    a.evaluate(f"localStorage.removeItem('{OUTBOX}')")
+    a.reload()
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
+    assert not stand.page_errors

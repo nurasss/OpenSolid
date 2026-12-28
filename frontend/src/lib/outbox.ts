@@ -1,4 +1,5 @@
 import type { ApiAuth } from './api';
+import { copyQueue } from './queueMirror';
 import type { OutboxEntry } from './types';
 
 export const OUTBOX_KEY = 'opensolid_offline_outbox_v1';
@@ -121,6 +122,8 @@ export function changeOutbox(change: Change): {
   saved: boolean;
 } {
   const entries = change(loadOutbox());
+  // Also when localStorage refuses the write: the copy is then all that outlives the window
+  copyQueue(entries);
   try {
     if (readStored().blocked) throw new Error('unreadable queue without a copy');
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries));

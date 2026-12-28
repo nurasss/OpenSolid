@@ -1,6 +1,7 @@
 import { ApiProblemError, type ApiAuth } from './api';
 import { loadOutbox } from './outbox';
 import { queueBarrier } from './queueBarrier';
+import { queueCopied } from './queueMirror';
 import { afterFailure, isWaiting, nextToSend, untilNext, type Trigger } from './retryPolicy';
 import type { OutboxEntry } from './types';
 
@@ -124,6 +125,7 @@ export class OutboxSender {
     patch({ status: 'sending' });
     let error: unknown;
     try {
+      await queueCopied(); // on disk before it leaves
       await this.port.deliver(auth, entry);
     } catch (err) {
       error = err ?? new Error('Unknown failure');
