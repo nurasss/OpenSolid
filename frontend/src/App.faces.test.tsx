@@ -125,6 +125,15 @@ it('sends the picked face, by mouse and by keyboard', async () => {
   expect(saved).toEqual(['p1.dxf']);
 });
 
+it('clears the pick on Escape, so no DXF of it is made', async () => {
+  await pick(TOP);
+  await act(async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(view()).toBe(`null|${TOP}`);
+  await run('dxf');
+  expect(sent).toEqual([]);
+  expect(saved).toEqual([]);
+});
+
 it('forgets the pick on another part with the same names, and after coming back', async () => {
   await pick(TOP);
   await open('p2');

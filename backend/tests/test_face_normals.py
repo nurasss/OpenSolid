@@ -80,9 +80,9 @@ def test_an_offset_is_measured_out_of_the_body(bench: Bench) -> None:
     faces = {round(f["centroid"][2]): f for f in bench.client.get(PART, headers=H).json()["metrics"]["faces"] if f["isPlanar"]}
     for z, expected in ((0, -5), (18, 23), (12, 17)):
         assert bench.position(_offset(faces[z]["topoRef"], rev, 40.0))[2] == expected
-    # The DXF without a selection is the upper face now, not the lower one that claimed to look up
-    r = bench.client.post("/v1/parts/part_plate_01/export/dxf", headers=H)
-    assert r.headers["x-face-ref"] == "base:face:top_1"
+    # The preview without a selection is the upper face now, not the lower one that claimed to look up
+    r = bench.client.get("/v1/parts/part_plate_01/face-loops", headers=H)
+    assert r.json()["faceRef"]["canonical"] == "base:face:top_1"
 
 
 @pytest.mark.parametrize("bare", [True, False])

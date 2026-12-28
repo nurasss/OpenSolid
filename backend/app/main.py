@@ -1352,13 +1352,26 @@ def api_export_part(
         media = "model/stl"
         ext = "stl"
     elif fmt_low == "dxf":
+        # A file for cutting shows a face that was named or confirmed, never one the server picked (SLD-DXF-SELECTION)
+        if not face_ref:
+            try:
+                confirmed = _confirmed_face(art, rev_row, rep.body)
+            except (ContourNotCurrentError, KernelError):
+                confirmed = None  # _requested_face explains why
+            else:
+                if confirmed is None:
+                    raise ProblemError(
+                        422, "FACE_NOT_SELECTED", "No face is selected for the DXF",
+                        "The request names no face and this revision has no current confirmed contour.",
+                        "Select a planar face and send face_ref, or confirm its contour first.", trace_id=principal.trace_id,
+                    )
         tref = _requested_face(principal, art, rev_row, rep.body, face_ref)
         try:
             data, meta = export_face_dxf_bytes(rep.body, tref)
         except (NonPlanarFaceError, KernelError) as exc:
             raise ProblemError(422, "NON_PLANAR_FACE", "DXF export failed", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
-        # Without face_ref the server chooses. The answer and the audit log say which face it was and why
-        chosen = "explicit" if face_ref else "confirmed" if _confirmed_face(art, rev_row, rep.body) == tref else "default"
+        # The answer and the audit log say which face it was and why
+        chosen = "explicit" if face_ref else "confirmed"
         face_meta = {"faceRef": meta["faceRef"]["canonical"], "faceSelection": chosen}
         face_headers = {"X-Face-Ref": quote(face_meta["faceRef"], safe=":"), "X-Face-Selection": chosen}
         media = "application/dxf"

@@ -205,6 +205,13 @@ function Workspace({ session }: { session: Session | null }) {
   const geometryKey = part ? shownGeometry(part) : '';
   // Another part, project, revision or geometry on the screen: the person has not seen its faces yet
   useEffect(() => setFacePick(null), [geometryKey]);
+  useEffect(() => {
+    const unselect = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFacePick(null);
+    };
+    window.addEventListener('keydown', unselect);
+    return () => window.removeEventListener('keydown', unselect);
+  }, []);
   const handlePickFace = useCallback((canonical: string) => setFacePick(pickFace(partRef.current, canonical)), []);
   const picked = pickedFace(part, facePick);
   const hint = picked ? null : hintFace(part);

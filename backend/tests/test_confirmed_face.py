@@ -209,7 +209,7 @@ def test_rc_name_of_another_face_needs_a_new_confirmation(client_ctx: tuple[Test
     assert _all_rows()[:2] == rows[:2]
     r = client.post("/v1/parts/part_1/confirm-contour", headers=H, json={"faceRef": {"featureId": "f_cut_2", "entityType": "face", "localKey": "top"}})
     assert r.status_code == 200 and client.get(PART, headers=H).json()["isStale"] is False
-    r = client.post("/v1/parts/part_1/export/dxf", headers=H)
+    r = client.post("/v1/parts/part_1/export/dxf", headers=H)  # the confirmed one needs no face_ref
     assert r.status_code == 200 and _areas(r.content) == ([600.0], [])
 
 

@@ -62,10 +62,7 @@ def test_confirming_a_face_seen_before_somebody_edited_the_part(bench: Bench) ->
 
 
 def test_a_dxf_says_which_face_it_shows(bench: Bench) -> None:
-    """DXF-QA-4: without face_ref and confirmation the documented choice is the first horizontal face by name.
-
-    That can be the floor of a pocket. The contract stays as it is; the answer now tells the choice.
-    """
+    """A DXF shows a face the client named or a person confirmed, never one the server picked (SLD-DXF-SELECTION)."""
     # Top z=10 is called z_base:face:top, the floor z=4 is called a_pocket:face:top
     part = _named(_plate(("c1", P1, 6.0)), base="z_base", c1="a_pocket")
 
@@ -75,13 +72,15 @@ def test_a_dxf_says_which_face_it_shows(bench: Bench) -> None:
 
     bench.save_part(part)
     floor, top = "a_pocket:face:top", "z_base:face:top"
-    assert dxf() == (200, floor, "default")
+    refused = bench.client.post(f"/v1/parts/{PLATE}/export/dxf", headers=H)
+    assert (refused.status_code, refused.json()["code"]) == (422, "FACE_NOT_SELECTED"), refused.text[:300]
+    assert dxf(face_ref=floor) == (200, floor, "explicit")
     assert dxf(face_ref=top) == (200, top, "explicit")
     assert bench.client.post(f"/v1/parts/{PLATE}/confirm-contour", headers=H, json={"faceRef": {"featureId": "z_base", "localKey": "top"}}).status_code == 200
     assert dxf() == (200, top, "confirmed")
     part[1]["parameters"]["depth"] = 5.0
     bench.client.post(f"/v1/parts/{PLATE}/rebuild", headers=H, json={"features": part})
     assert bench.client.get(PART, headers=H).json()["isStale"]
-    assert dxf() == (200, floor, "default")  # stale: the confirmation is gone, so this is the documented default again
+    assert dxf()[0] == 422  # stale: the confirmation is gone and nothing is chosen for the user
     (meta,) = _sql("SELECT meta FROM audit_logs WHERE action = 'part.export.dxf' ORDER BY id DESC LIMIT 1")[0]
-    assert json.loads(meta)["faceSelection"] == "default"
+    assert json.loads(meta)["faceSelection"] == "confirmed"
