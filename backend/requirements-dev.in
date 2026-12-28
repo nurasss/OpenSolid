@@ -4,3 +4,5 @@ httpx
 mypy
 pytest
 ruff
+playwright==1.66.1
+pillow
