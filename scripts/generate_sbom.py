@@ -7,7 +7,7 @@ import re
 import sys
 import tomllib
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +31,7 @@ def _package(ecosystem: str, supplier: str, purl: str, name: str, version: str) 
 
 def locked_packages() -> list[dict[str, object]]:
     """What the three lock files fix, not what happens to be installed on the machine that runs this."""
-    python = re.findall(r"^([A-Za-z0-9_.\-]+)==([^ ;\\]+)", (ROOT / "backend" / "requirements.lock").read_text(encoding="utf-8"), re.M)
+    python = re.findall(r"^([A-Za-z0-9_.\-]+)==([^ ;\\]+)", (ROOT / "backend" / "requirements.lock").read_text(encoding="utf-8"), re.MULTILINE)
     packages = [_package("Py", "PyPI", "pypi", name.lower(), version) for name, version in sorted(python)]
     npm = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))["packages"]
     used = {(path.split("node_modules/")[-1], entry["version"]) for path, entry in npm.items() if path and not entry.get("dev")}
@@ -53,7 +53,7 @@ def main() -> None:
         "name": "OpenSolid-1.2.0-rc3",
         "documentNamespace": f"https://opensolid.nuraslabs.local/spdx/{uuid.uuid4()}",
         "creationInfo": {
-            "created": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "created": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             "creators": ["Tool: opensolid-generate_sbom.py"],
         },
         "packages": packages,
