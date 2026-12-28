@@ -66,6 +66,33 @@ interface InspectorPanelProps {
   onRefreshAudit: () => void;
 }
 
+function DistanceRow({ feature, rebuildLabel, onPreview, onRebuild }: {
+  feature: FeatureItem;
+  rebuildLabel: string;
+  onPreview: (featureId: string, heightMm: number) => void;
+  onRebuild: (featureId: string, heightMm: number) => void;
+}) {
+  const [value, setValue] = useState(String(feature.parameters.distance ?? ''));
+  const send = (action: (featureId: string, heightMm: number) => void) => {
+    const mm = Number(value.replace(',', '.'));
+    if (Number.isFinite(mm) && mm > 0) action(feature.featureId, mm);
+  };
+  return (
+    <div className="os-row" style={{ marginTop: 8 }}>
+      <label className="os-kv-key" htmlFor="feat-height-inp">distance (mm)</label>
+      <input
+        id="feat-height-inp"
+        className="input input-mono"
+        style={{ width: 64 }}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <button className="btn btn-sm" onClick={() => send(onPreview)}>Preview</button>
+      <button className="btn btn-primary btn-sm" onClick={() => send(onRebuild)}>{rebuildLabel}</button>
+    </div>
+  );
+}
+
 export function InspectorPanel(props: InspectorPanelProps) {
   const {
     tab,
@@ -85,7 +112,6 @@ export function InspectorPanel(props: InspectorPanelProps) {
     revisions,
   } = props;
 
-  const [heightInput, setHeightInput] = useState('12');
   const [rejectReason, setRejectReason] = useState('');
 
   // Arbitrary feature builder state
@@ -264,34 +290,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 </div>
 
                 {selectedFeature.kind === 'extrude' && (
-                  <div className="os-row" style={{ marginTop: 8 }}>
-                    <label className="os-kv-key" htmlFor="feat-height-inp">distance (mm)</label>
-                    <input
-                      id="feat-height-inp"
-                      className="input input-mono"
-                      style={{ width: 64 }}
-                      value={heightInput}
-                      onChange={(e) => setHeightInput(e.target.value)}
-                    />
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => {
-                        const val = Number(heightInput.replace(',', '.'));
-                        if (Number.isFinite(val) && val > 0) props.onPreviewFeatureHeight(selectedFeature.featureId, val);
-                      }}
-                    >
-                      Preview
-                    </button>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      onClick={() => {
-                        const val = Number(heightInput.replace(',', '.'));
-                        if (Number.isFinite(val) && val > 0) props.onUpdateFeatureHeight(selectedFeature.featureId, val);
-                      }}
-                    >
-                      {dict.btnRebuild}
-                    </button>
-                  </div>
+                  <DistanceRow
+                    // A new field for every operation, part and revision: unfinished input never follows the selection
+                    key={`${artifact?.artifactId}:${artifact?.currentRev}:${selectedFeature.featureId}:${selectedFeature.parameters.distance}`}
+                    feature={selectedFeature}
+                    rebuildLabel={dict.btnRebuild}
+                    onPreview={props.onPreviewFeatureHeight}
+                    onRebuild={props.onUpdateFeatureHeight}
+                  />
                 )}
               </div>
             )}
