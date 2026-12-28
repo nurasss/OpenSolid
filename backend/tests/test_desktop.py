@@ -59,6 +59,9 @@ def test_the_server_starts_on_its_own_port_and_ends_with_its_shell(tmp_path: Pat
         try:
             assert server.stdout is not None and server.stdin is not None
             word, _, payload = server.stdout.readline().partition(" ")
+            # First where the log is: the window shows it when the start fails
+            assert word == "OPENSOLID_LOG" and Path(json.loads(payload)["path"]).is_file()
+            word, _, payload = server.stdout.readline().partition(" ")
             assert word == "OPENSOLID_READY", payload
             port = json.loads(payload)["port"]
             assert port != taken

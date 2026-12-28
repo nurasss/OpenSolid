@@ -77,6 +77,8 @@ def serve(runtime: Path, data: Path, legacy: Path | None, kill_after: float | No
             return None
         assert proc.stdout is not None
         word, _, payload = proc.stdout.readline().partition(" ")
+        if word == "OPENSOLID_LOG":  # where the log is, before the server is ready
+            word, _, payload = proc.stdout.readline().partition(" ")
         assert word == "OPENSOLID_READY", (word, payload)
         base = f"http://127.0.0.1:{json.loads(payload)['port']}"
         with urllib.request.urlopen(base + "/healthz", timeout=30) as answer:
