@@ -31,7 +31,8 @@ def create_db_engine(url: str | None = None):  # type: ignore[no-untyped-def]
     connect_args: dict[str, object] = {}
     if target.startswith("sqlite"):
         connect_args["check_same_thread"] = False
-    eng = create_engine(target, connect_args=connect_args, future=True)
+    # A server database may restart under us: test a pooled connection before using it.
+    eng = create_engine(target, connect_args=connect_args, future=True, pool_pre_ping=not target.startswith("sqlite"))
 
     if target.startswith("sqlite"):
         @event.listens_for(eng, "connect")

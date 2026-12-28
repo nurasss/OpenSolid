@@ -11,8 +11,11 @@
    `src-tauri/target/release/opensolid-desktop` embeds `frontend/dist`, enforces an offline CSP, exposes atomic `local_store` IPC commands, and manages the local FastAPI sidecar (disable auto-spawn with `OPENSOLID_NO_SIDECAR=1`).
 3. **Team Server (Strict Auth + PostgreSQL 16)**:
    ```bash
-   POSTGRES_PASSWORD=strong-secret OPENSOLID_SESSION_SECRET=strong-secret docker compose up -d --build
+   export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+   export OPENSOLID_SESSION_SECRET="$(openssl rand -hex 32)"
+   docker compose up -d --build
    ```
+   Both variables are mandatory and must be kept for later starts. Values published in this repository are refused. An existing `pgdata` volume keeps its old database password: change it first with `ALTER ROLE opensolid PASSWORD '...'`. Use only characters that need no URL encoding.
    With `OPENSOLID_LOCAL_MODE=false`, forged client identity/role headers are ignored; clients must present a valid 5-part HMAC-SHA256 `X-Session-Token` (issued via `POST /v1/auth/session`) and hold an active DB `Membership`.
 
 ## Database Migrations (Alembic)

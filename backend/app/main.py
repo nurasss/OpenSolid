@@ -16,7 +16,8 @@ from typing import Any
 from urllib.parse import quote
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
@@ -50,6 +51,7 @@ from app.cad.rebuild_engine import (
     rebind_feature_reference,
     rebuild_part,
 )
+from app.cad.sandbox_parser import MAX_FILE_BYTES
 from app.cad.section_engine import compute_assembly_section
 from app.cad.sketch_solver import (
     Circle2D,
@@ -71,15 +73,18 @@ from app.core.idempotency import (
 )
 from app.core.ratelimit import rate_limiter
 from app.core.security import (
+    ROLES,
     Principal,
     ensure_org_and_user,
     get_principal,
     is_local_mode,
     make_signed_session_token,
+    rate_limit_key,
     require_permission,
     revoke_session_token,
     validate_server_config,
 )
+from app.core.upload_limit import UploadLimitMiddleware
 from app.db import session as db_sess
 from app.db.models import (
     Artifact,
@@ -153,6 +158,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Largest file the parsers accept; checked again while the request body is received.
+MAX_UPLOAD_BYTES = MAX_FILE_BYTES
+_UPLOAD_PATHS = frozenset({"/v1/exchange/step/validate", "/v1/projects/import-package/validate"})
+
+
+def _save_upload(upload: UploadFile, target: Path) -> None:
+    """Copy an upload to disk in blocks, refusing it as soon as it passes the limit."""
+    size = 0
+    with target.open("wb") as out:
+        while block := upload.file.read(1024 * 1024):
+            size += len(block)
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f"Uploaded file exceeds {MAX_UPLOAD_BYTES} bytes.")
+            out.write(block)
+
+
+# Added first so that CORS and trace headers also cover its refusals.
+app.add_middleware(UploadLimitMiddleware, paths=_UPLOAD_PATHS, max_file_bytes=lambda: MAX_UPLOAD_BYTES)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -170,10 +193,8 @@ async def trace_and_ratelimit_middleware(request: Request, call_next):
     trace_id = request.headers.get("X-Trace-Id") or f"tr-{uuid.uuid4().hex[:12]}"
     request.state.trace_id = trace_id
     if request.url.path.startswith("/v1/") and os.environ.get("OPENSOLID_RATE_LIMIT_ENABLED", "true").lower() == "true":
-        org_key = request.headers.get("X-Org-Id", "org_local")
-        actor_key = request.headers.get("X-User-Id", "anon")
         try:
-            rate_limiter.check(f"{org_key}:{actor_key}", trace_id)
+            rate_limiter.check(rate_limit_key(request), trace_id)
         except ProblemError as exc:
             return JSONResponse(
                 status_code=exc.status,
@@ -734,11 +755,10 @@ async def api_validate_package(
     file: UploadFile = File(...),
     principal: Principal = Depends(get_principal),
 ) -> dict[str, Any]:
-    raw = await file.read()
     with tempfile.TemporaryDirectory() as tmp:
         zp = Path(tmp) / "upload.zip"
-        zp.write_bytes(raw)
-        res = validate_project_package(zp)
+        await run_in_threadpool(_save_upload, file, zp)
+        res = await run_in_threadpool(validate_project_package, zp)
     if not res.get("ok"):
         raise ProblemError(
             422,
@@ -1409,11 +1429,12 @@ async def api_validate_step_upload(
     expected_volume_mm3: float | None = Query(default=None),
     principal: Principal = Depends(get_principal),
 ) -> dict[str, Any]:
-    raw = await file.read()
     with tempfile.TemporaryDirectory() as tmp:
         sp = Path(tmp) / "upload.step"
-        sp.write_bytes(raw)
-        return import_step_and_validate(sp, expected_volume_mm3=expected_volume_mm3, use_sandbox=True)
+        await run_in_threadpool(_save_upload, file, sp)
+        return await run_in_threadpool(
+            import_step_and_validate, sp, expected_volume_mm3=expected_volume_mm3, use_sandbox=True
+        )
 
 
 # ---------------- Assemblies (SLD-F04, F05, F06, Section) ----------------
@@ -2008,7 +2029,23 @@ def api_set_membership(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     require_permission(principal, "admin_members")
-    uid = str(payload["userId"])
+    uid, role = payload.get("userId"), payload.get("role")
+    flags = [payload[k] for k in ("canExport", "canRemoteAssist") if k in payload]
+    if (
+        not isinstance(uid, str)
+        or not uid.strip()
+        or not isinstance(role, str)
+        or role not in ROLES
+        or not all(isinstance(flag, bool) for flag in flags)
+    ):
+        raise ProblemError(
+            422,
+            "INVALID_SCHEMA",
+            "Invalid membership",
+            "userId must be a non-empty string, role a known role, canExport and canRemoteAssist booleans.",
+            f"Use one of the roles: {', '.join(sorted(ROLES))}.",
+            trace_id=principal.trace_id,
+        )
     ensure_org_and_user(db, principal.org_id, uid)
     mem = db.execute(
         select(Membership).where(Membership.org_id == principal.org_id, Membership.user_id == uid)
@@ -2017,13 +2054,13 @@ def api_set_membership(
         mem = Membership(
             org_id=principal.org_id,
             user_id=uid,
-            role=str(payload["role"]),
+            role=role,
             can_export=bool(payload.get("canExport", False)),
             can_remote_assist=bool(payload.get("canRemoteAssist", False)),
         )
         db.add(mem)
     else:
-        mem.role = str(payload["role"])
+        mem.role = role
         mem.can_export = bool(payload.get("canExport", mem.can_export))
         mem.can_remote_assist = bool(payload.get("canRemoteAssist", mem.can_remote_assist))
     log_audit(db, principal, "membership.update", "user", uid, meta={"role": mem.role})

@@ -65,17 +65,64 @@ def validate_zip_limits(zip_path: Path, max_ratio: float = MAX_DECOMPRESS_RATIO)
     return {"entries": entries, "compressedBytes": compressed_size, "uncompressedBytes": total_uncompressed}
 
 
-_SANDBOX_WORKER_CODE = r"""
-import json, resource, socket, sys
+# Runs first inside the parser process, before any untrusted byte is read. POSIX uses rlimits,
+# Windows puts the process into its own Job Object. If a limit cannot be set, nothing is parsed.
+_LIMITS_CODE = r"""
+import os, sys
 
-# Enforce resource limits (CPU & memory)
 mem_bytes = int(sys.argv[3])
 cpu_secs = int(sys.argv[4])
-resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs))
-try:
-    resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
-except (ValueError, OSError):
-    pass
+if mem_bytes <= 0 or cpu_secs <= 0:
+    sys.exit("resource limit must be positive")
+
+def _limit_windows():
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    info = Extended()
+    # PROCESS_TIME (100 ns units) | ACTIVE_PROCESS | PROCESS_MEMORY
+    info.BasicLimitInformation.LimitFlags = 0x2 | 0x8 | 0x100
+    info.BasicLimitInformation.PerProcessUserTimeLimit = cpu_secs * 10_000_000
+    info.BasicLimitInformation.ActiveProcessLimit = 1
+    info.ProcessMemoryLimit = mem_bytes
+    job = kernel32.CreateJobObjectW(None, None)
+    if not (job
+            and kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+            and kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess())):
+        sys.exit(f"resource limit could not be set (Windows error {ctypes.get_last_error()})")
+
+if os.name == "nt":
+    _limit_windows()
+else:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs))
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+    except (ValueError, OSError):
+        pass
+"""
+
+_SANDBOX_WORKER_CODE = r"""
+import json, socket, sys
 
 # Strictly forbid outbound/inbound network sockets inside parser worker
 def _blocked_socket(*args, **kwargs):
@@ -235,6 +282,10 @@ def run_sandboxed_parser(
         "http_proxy": "",
         "https_proxy": "",
     }
+    if os.name == "nt":
+        # Windows DLL loading and temporary files need these; nothing else is inherited.
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP") if k in os.environ})
+        env["USERPROFILE"] = env["HOME"]  # expanduser() reads this on Windows (ezdxf needs a home)
     cmd = [
         sys.executable,
         "-I",
@@ -247,7 +298,8 @@ def run_sandboxed_parser(
     ]
     # Add venv site-packages path cleanly via wrapper since -I ignores PYTHONPATH
     venv_runner = (
-        f"import sys; sys.path.extend({[p for p in sys.path if 'site-packages' in p]!r});\n"
+        _LIMITS_CODE
+        + f"\nsys.path.extend({[p for p in sys.path if 'site-packages' in p]!r})\n"
         + _SANDBOX_WORKER_CODE
     )
     cmd[3] = venv_runner

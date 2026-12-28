@@ -111,6 +111,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             404: "NOT_FOUND",
             409: "CONFLICT",
             412: "PRECONDITION_FAILED",
+            413: "PAYLOAD_TOO_LARGE",
             422: "UNPROCESSABLE_ENTITY",
             429: "RATE_LIMITED",
         }
