@@ -1543,7 +1543,12 @@ def api_add_occurrence(
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art)
     _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "add_occurrence")
-    part_id = str(payload["partId"])
+    part_id = str(payload.get("partId") or "")
+    if not part_id:
+        raise ProblemError(
+            422, "INVALID_PAYLOAD", "Part is not named", "An occurrence needs partId.",
+            "Send partId of an existing part.", trace_id=principal.trace_id,
+        )
     part_rev = _part_rev(payload.get("partRev", 1), principal)
     part_art, _ = _load_part_revision_or_404(db, principal, part_id, part_rev)
     snap = dict(rev_row.snapshot)
