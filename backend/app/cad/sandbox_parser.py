@@ -32,6 +32,10 @@ class SandboxError(RuntimeError):
     """Raised when sandboxed parsing fails, times out, or violates security limits."""
 
 
+class SandboxTimeout(SandboxError):
+    """The parser did not finish in time and was killed."""
+
+
 def validate_zip_limits(zip_path: Path, max_ratio: float = MAX_DECOMPRESS_RATIO) -> dict[str, Any]:
     """Validate archive size, decompression ratio, duplicate paths, and path traversal."""
     if not zip_path.exists():
@@ -314,7 +318,7 @@ def run_sandboxed_parser(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise SandboxError(f"Parser sandbox timed out after {timeout_s}s.") from exc
+        raise SandboxTimeout(f"Parser sandbox timed out after {timeout_s}s.") from exc
 
     if proc.returncode != 0:
         err_snip = (proc.stderr or proc.stdout or "").strip()[-400:]

@@ -10,6 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
+from app.cad.sandbox_parser import SandboxError, SandboxTimeout
+
 
 class ProblemError(Exception):
     """Structured domain error serialized as application/problem+json."""
@@ -101,6 +103,18 @@ def register_exception_handlers(app: FastAPI) -> None:
             allowed_action="Correct the parameters or the references of the feature and send the request again.",
             trace_id=get_trace_id(request),
             diagnostics={"featureId": exc.feature_id},
+        )
+
+    @app.exception_handler(SandboxError)
+    async def _handle_sandbox(request: Request, exc: SandboxError) -> JSONResponse:
+        timeout = isinstance(exc, SandboxTimeout)
+        return problem_response(
+            status=422,
+            code="PARSE_TIMEOUT" if timeout else "PARSE_REFUSED",
+            title="File took too long to read" if timeout else "File cannot be read",
+            detail=str(exc),
+            allowed_action="Simplify or split the file and send it again.",
+            trace_id=get_trace_id(request),
         )
 
     @app.exception_handler(HTTPException)
