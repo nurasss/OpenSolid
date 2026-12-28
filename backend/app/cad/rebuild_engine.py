@@ -24,6 +24,7 @@ from app.cad.kernel import (
     with_metrics,
 )
 from app.cad.topo_naming import TopoRef
+from app.core.errors import FeatureError
 from app.core.units import to_mm
 
 FeatureKind = Literal["extrude", "cut", "revolve", "fillet", "chamfer", "face_split"]
@@ -65,17 +66,21 @@ class Feature:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Feature:
-        return cls(
-            feature_id=str(data["featureId"]),
-            kind=data["kind"],
-            parent_ids=list(data.get("parentIds", [])),
-            sketch_id=data.get("sketchId"),
-            parameters=_without_evidence(copy.deepcopy(data.get("parameters", {}))),
-            unit=str(data.get("unit", "mm")),
-            result_body_id=data.get("resultBodyId"),
-            state=data.get("state", "VALID"),
-            diagnostics=copy.deepcopy(data.get("diagnostics")),
-        )
+        try:
+            return cls(
+                feature_id=str(data["featureId"]),
+                kind=data["kind"],
+                parent_ids=list(data.get("parentIds", [])),
+                sketch_id=data.get("sketchId"),
+                parameters=_without_evidence(copy.deepcopy(data.get("parameters", {}))),
+                unit=str(data.get("unit", "mm")),
+                result_body_id=data.get("resultBodyId"),
+                state=data.get("state", "VALID"),
+                diagnostics=copy.deepcopy(data.get("diagnostics")),
+            )
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            name = data.get("featureId") if isinstance(data, dict) else None
+            raise FeatureError("INVALID_FEATURE", str(name or "?"), "featureId, kind and an object of parameters are required.") from exc
 
 
 @dataclass
@@ -202,7 +207,23 @@ def _execute_feature(
     sketch_payload: dict[str, Any] | None,
     compute_metrics: bool = True,
 ) -> tuple[BodyResult | None, dict[str, Any] | None]:
-    """Execute one feature; returns (body, diagnostic_if_failed)."""
+    """Execute one feature; returns (body, diagnostic_if_failed). Raises FeatureError instead of failing with a 500."""
+    try:
+        return _build_feature(feat, base_body, sketch_payload, compute_metrics)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError) as exc:
+        raise FeatureError("INVALID_FEATURE", feat.feature_id, "a parameter or a reference cannot be read.") from exc
+    except Exception as exc:
+        if not type(exc).__module__.startswith("OCP"):
+            raise
+        raise FeatureError("GEOMETRY_FAILED", feat.feature_id, "OpenCascade cannot build this geometry.") from exc
+
+
+def _build_feature(
+    feat: Feature,
+    base_body: BodyResult | None,
+    sketch_payload: dict[str, Any] | None,
+    compute_metrics: bool,
+) -> tuple[BodyResult | None, dict[str, Any] | None]:
     p = feat.parameters
     unit = feat.unit
     body_id = f"body_{feat.feature_id}"
