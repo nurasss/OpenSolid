@@ -112,3 +112,28 @@ def test_a_chain_with_mated_points_kilometres_apart_is_not_a_conflict() -> None:
     result = solve_assembly(occurrences, mates, {})
     assert result.status == "SOLVED", result.max_residual
     assert result.max_residual <= MATE_TOL
+
+
+def test_a_search_is_not_repeated_from_the_same_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parts that are not turned gave three identical starts, and finding the conflicting mates took three times longer."""
+    from app.cad import assembly_solver as solver
+
+    seen: dict[int, list[bytes]] = {}
+    run = solver._Search.run
+
+    def recorded(search: solver._Search, start: np.ndarray) -> tuple[np.ndarray, float]:
+        seen.setdefault(id(search), []).append(start.tobytes())
+        keep.append(search)  # so that ids are not reused
+        return run(search, start)
+
+    keep: list[object] = []
+    monkeypatch.setattr(solver._Search, "run", recorded)
+    f = faces(100, 50, 10)
+    occurrences = [Occurrence("A", "p", 1, "a", grounded=True),
+                   Occurrence("B", "p", 1, "a", transform=RigidTransform(130, 0, 30))]
+    result = solve_assembly(occurrences, [
+        Mate("m0", "coincident_plane", "A", f["top"], "B", f["bottom"], {}),
+        Mate("m1", "offset_plane", "A", f["top"], "B", f["bottom"], {"offsetMm": 5}),
+    ], {})
+    assert result.status == "CONFLICT" and result.conflicting_mate_ids == ["m0", "m1"]
+    assert seen and all(len(starts) == len(set(starts)) for starts in seen.values())

@@ -589,8 +589,14 @@ def _solve_mate_subset(
     found: list[tuple[float, np.ndarray, float]] = []
     nearest_miss = (float("inf"), np.zeros(6 * len(moving)))
 
+    tried: list[np.ndarray] = []
+
     def attempt(start: np.ndarray) -> None:
         nonlocal nearest_miss
+        # Parts that are not turned give the same starts several times, and a search repeats itself exactly
+        if any(np.array_equal(start, old) for old in tried):
+            return
+        tried.append(start)
         x, worst = search.run(start)
         if worst <= MATE_TOL:
             found.append((search.cost(x), x, worst))
