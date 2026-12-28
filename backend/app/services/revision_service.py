@@ -34,7 +34,11 @@ def _normalize_feature_for_hash(feat: dict[str, Any]) -> dict[str, Any]:
         "kind": feat.get("kind"),
         "parentIds": feat.get("parentIds", []),
         "sketchId": feat.get("sketchId"),
-        "parameters": feat.get("parameters", {}),
+        # A face reference may arrive with evidence for mates: it describes the selection, not the part
+        "parameters": {
+            k: {n: x for n, x in v.items() if n != "evidence"} if isinstance(v, dict) else v
+            for k, v in feat.get("parameters", {}).items()
+        },
         "unit": feat.get("unit", "mm"),
     }
 

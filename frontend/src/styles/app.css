@@ -249,6 +249,18 @@
   white-space: nowrap;
 }
 
+/* Only points at a face: dashed, never the look of a selected one */
+.os-tree-item-hint {
+  border: 1px dashed var(--border-strong, var(--ink-muted));
+}
+
+.os-face-place {
+  display: block;
+  font-weight: 400;
+  color: var(--ink-secondary);
+  white-space: normal;
+}
+
 /* Status Badges — always icon + text, never color alone (UI-04) */
 .badge {
   display: inline-flex;
@@ -586,3 +598,16 @@
   background: var(--warn-bg);
   border-radius: var(--radius-sm);
 }
+
+/* Assembly mates */
+.os-asm { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.os-asm-bar { flex-wrap: wrap; padding: 6px 8px; }
+.os-asm-view { flex: 0 0 40%; }
+.os-asm-panel { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; background: var(--bg-panel); font-size: 12px; }
+.os-asm-panel h3 { font-size: 12px; margin: 10px 0 4px; }
+.os-asm-panel section > label { display: block; margin: 4px 0; }
+.os-asm-side { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; border: 1px solid var(--border); }
+.os-asm-side .select { max-width: 280px; }
+.os-asm-mate, .os-asm-issue { padding: 4px 0; border-bottom: 1px solid var(--border); }
+.os-asm-mate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.os-asm-warn { margin: 4px 8px; font-size: 12px; color: var(--ink-secondary); }

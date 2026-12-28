@@ -301,7 +301,12 @@ def test_rebind_clears_a_contour_confirmed_meanwhile(client, body, monkeypatch) 
     other = {**body, "newFaceRef": next(ref for ref in cands if ref != body["newFaceRef"])}
     assert _rebind(client, body).status_code == 200
     old: dict[str, Any] = {}
-    seen = _overtake(monkeypatch, app_main, "claim_snapshot_write", lambda: old.update(_confirm(client).json()))
+    def confirm_one() -> None:
+        # The split part has several faces that look up, so one has to be named (SLD-CONTOUR-DEFAULT)
+        face = next(f["topoRef"] for f in _get(client)["metrics"]["faces"] if f["isPlanar"] and f["normal"][2] > 0.99)
+        old.update(client.post(f"/v1/parts/{PART}/confirm-contour", json={"faceRef": face}, headers=ADMIN).json())
+
+    seen = _overtake(monkeypatch, app_main, "claim_snapshot_write", confirm_one)
     r = _rebind(client, other)
     assert seen and r.status_code == 200, r.text[:300]
     assert r.json()["geometryHash"] != old["geometryHash"]

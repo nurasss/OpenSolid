@@ -36,6 +36,14 @@ class ProblemError(Exception):
         self.headers = headers or {}
 
 
+class FeatureError(ValueError):
+    """A feature of a part cannot be read or built. The request is refused as a whole, nothing is written."""
+
+    def __init__(self, code: str, feature_id: str, detail: str) -> None:
+        super().__init__(f"Feature '{feature_id}': {detail}")
+        self.code, self.feature_id = code, feature_id
+
+
 def get_trace_id(request: Request) -> str:
     return getattr(request.state, "trace_id", None) or f"tr-{uuid.uuid4().hex[:12]}"
 
@@ -81,6 +89,18 @@ def register_exception_handlers(app: FastAPI) -> None:
             trace_id=exc.trace_id or get_trace_id(request),
             diagnostics=exc.diagnostics,
             headers=exc.headers,
+        )
+
+    @app.exception_handler(FeatureError)
+    async def _handle_feature(request: Request, exc: FeatureError) -> JSONResponse:
+        return problem_response(
+            status=422,
+            code=exc.code,
+            title="Feature cannot be built",
+            detail=str(exc),
+            allowed_action="Correct the parameters or the references of the feature and send the request again.",
+            trace_id=get_trace_id(request),
+            diagnostics={"featureId": exc.feature_id},
         )
 
     @app.exception_handler(HTTPException)

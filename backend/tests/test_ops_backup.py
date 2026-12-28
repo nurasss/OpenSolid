@@ -41,6 +41,8 @@ Mutation = Callable[[Path], None]
 
 
 def _run(script: str, *args: str, cwd: Path = ROOT, **env: str) -> subprocess.CompletedProcess[str]:
+    if os.name == "nt":
+        pytest.skip("ops backup scripts need Linux or macOS (bash, file locks); Windows copies are stage 4 (SLD-OPS-WIN)")
     base = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "OPENSOLID_DATA_DIR", "BACKUP_DIR")}
     return subprocess.run(
         ["bash", str(ROOT / "ops" / script), *args],

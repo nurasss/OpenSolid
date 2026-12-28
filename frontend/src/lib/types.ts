@@ -170,6 +170,8 @@ export interface ArtifactData {
   geometryHash?: string | null;
   releaseBlocked?: boolean;
   decisionSignature?: string | null;
+  /** Mate faces the server cannot prove, assemblies only */
+  mateIssues?: import('./assembly').MateIssue[];
   snapshot: {
     features?: FeatureItem[];
     occurrences?: OccurrenceItem[];
@@ -256,7 +258,7 @@ export interface OutboxEntry {
   operationKind?: 'rebuild_part' | 'create_revision' | 'generic';
   method: string;
   path: string;
-  body: { features?: unknown[]; sketches?: Record<string, SketchDoc> };
+  body: { features?: unknown[]; sketches?: Record<string, SketchDoc>; snapshot?: unknown };
   idempotencyKey: string;
   fingerprint?: string;
   createdAtUtc?: string;

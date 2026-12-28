@@ -283,9 +283,10 @@ def _validate_x32_against_confirmed_body(
     trace_id: str,
 ) -> dict[str, Any]:
     """Verify X32 FaceLoops payload matches the exact confirmed planar contour of (art, src_rev)."""
+    from app.cad.confirmed_face import find_confirmed_face
     from app.cad.exchange_io import extract_face_loops
+    from app.cad.kernel import KernelError
     from app.cad.rebuild_engine import Feature, PartRebuildCache, rebuild_part
-    from app.cad.topo_naming import TopoRef
 
     rev_row = db.execute(
         select(Revision).where(
@@ -344,21 +345,26 @@ def _validate_x32_against_confirmed_body(
         )
 
     # Rebuild exact source revision body & extract verified loops
-    expected_loops = art.confirmed_contour_data
-    if expected_loops is None or int(expected_loops.get("rev", -1)) != src_rev:
-        feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
-        rep = rebuild_part(feats, cache=PartRebuildCache())
-        if rep.body is None:
-            raise ProblemError(409, "RELEASE_BLOCKED", "Source body unavailable", "Cannot rebuild body.", "Fix features.", trace_id=trace_id)
-        if art.confirmed_contour_face_ref:
-            parts = art.confirmed_contour_face_ref.split(":", 2)
-            tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
-        else:
-            top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-            if top is None:
-                raise ProblemError(422, "NON_PLANAR_FACE", "No planar face found", "Select a planar face.", "Confirm a planar face.", trace_id=trace_id)
-            tref = top.topo_ref
+    feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+    rep = rebuild_part(feats, cache=PartRebuildCache())
+    if rep.body is None:
+        raise ProblemError(409, "RELEASE_BLOCKED", "Source body unavailable", "Cannot rebuild body.", "Fix features.", trace_id=trace_id)
+    stored = art.confirmed_contour_data
+    if stored is not None and int(stored.get("rev", -1)) != src_rev:
+        stored = None
+    try:
+        # Without stored loops (v1.0) the face is proven by the measurements of the revision
+        tref = find_confirmed_face(rep.body, art.confirmed_contour_face_ref or "", stored, rev_row.metrics)
         expected_loops = extract_face_loops(rep.body, tref)
+    except KernelError as exc:
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "The confirmed contour does not match the present geometry",
+            str(exc),
+            "Confirm the selected planar face contour and retry X32 release.",
+            trace_id=trace_id,
+        ) from exc
 
     mismatches: list[str] = []
     if not payload.get("isPlanar", True):

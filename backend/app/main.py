@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 from fastapi import Depends, FastAPI, File, Header, Query, Request, Response, UploadFile
@@ -21,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.cad.assembly_solver import Mate, Occurrence, RigidTransform, solve_assembly
+from app.cad.assembly_solver import Occurrence, RigidTransform, solve_assembly
 from app.cad.bom_engine import compute_bom
 from app.cad.clash_detector import detect_clashes
 from app.cad.exchange_io import (
@@ -32,10 +33,20 @@ from app.cad.exchange_io import (
     extract_face_loops,
     import_step_and_validate,
 )
-from app.cad.kernel import KernelError, tessellate_body
+from app.cad.confirmed_face import (
+    RECONFIRM,
+    ContourNotCurrentError,
+    InvalidFaceRefError,
+    face_ref_from_json,
+    find_confirmed_face,
+    parse_face_ref,
+)
+from app.cad.kernel import BodyResult, KernelError, tessellate_body
+from app.cad.mate_refs import MateRefError, PartFaces, with_evidence
 from app.cad.rebuild_engine import (
     Feature,
     PartRebuildCache,
+    RebuildReport,
     rebind_feature_reference,
     rebuild_part,
 )
@@ -102,6 +113,7 @@ from app.services.revision_service import (
     transition_revision_status,
     unpublish_artifact,
 )
+from app.services.mate_service import MateResolver, has_face_mates, invalid_mate
 from app.services.seed_service import seed_demo_project
 from app.services.storage_service import (
     export_project_package,
@@ -147,7 +159,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Trace-Id", "ETag"],
+    expose_headers=["X-Trace-Id", "ETag", "X-Face-Ref", "X-Face-Selection"],
 )
 
 register_exception_handlers(app)
@@ -405,6 +417,23 @@ def _recheck_immutable_after_claim(db: Session, principal: Principal, art: Artif
     except ProblemError:
         db.rollback()
         raise
+
+
+def _shown_metrics(art: Artifact, rev: int, features: list[dict[str, Any]], body: BodyResult) -> dict[str, Any]:
+    """Metrics for an answer: each face reference carries the evidence that a mate needs. It is never stored here."""
+    return with_evidence(body.to_metrics_dict(), PartFaces(art.artifact_id, rev, [Feature.from_dict(f) for f in features], body))
+
+
+def _mate_resolver(db: Session, principal: Principal, assembly: Artifact) -> MateResolver:
+    loaded: dict[tuple[str, int], tuple[Artifact, Revision, RebuildReport]] = {}
+
+    def load(part_id: str, rev: int) -> tuple[Artifact, Revision, RebuildReport]:
+        if (part_id, rev) not in loaded:
+            art, row = _load_part_revision_or_404(db, principal, part_id, rev)
+            loaded[part_id, rev] = art, row, _rebuild_from_snapshot(part_id, row.snapshot, rev=rev, version=snapshot_version_of(art))
+        return loaded[part_id, rev]
+
+    return MateResolver(db, principal, assembly, load)
 
 
 def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[str, Any]:
@@ -742,7 +771,15 @@ def get_artifact(
         data["rebuild"] = rep.to_dict()
         if rep.body is not None:
             data["mesh"] = tessellate_body(rep.body)
-            data["metrics"] = rep.body.to_metrics_dict()
+            data["metrics"] = (
+                _shown_metrics(art, rev_row.rev, rev_row.snapshot["features"], rep.body) if rep.ok else rep.body.to_metrics_dict()
+            )
+            try:  # only shown: reading an artifact writes nothing
+                _confirmed_face(art, rev_row, rep.body)
+            except KernelError as exc:
+                data["isStale"], data["staleReason"] = True, str(exc)
+    if art.kind == "assembly" and has_face_mates(rev_row.snapshot):
+        data["mateIssues"] = _mate_resolver(db, principal, art).issues(rev_row.snapshot)
     return data
 
 
@@ -810,6 +847,8 @@ def create_revision(
     ):
         raise _edit_conflict_problem(db, principal, artifact_id, expected_rev, expected_ver, payload)
     observed_rev, observed_ver = art.current_rev, snapshot_version_of(art)
+    if art.kind == "assembly" and isinstance(payload.get("snapshot"), dict) and has_face_mates(payload["snapshot"]):
+        payload = {**payload, "snapshot": _mate_resolver(db, principal, art).with_evidence(payload["snapshot"])}
 
     # Async queue mode (202 Accepted) — persist FULL command payload & conditions for worker!
     if prefer and "respond-async" in prefer.lower():
@@ -1022,8 +1061,10 @@ def api_rebuild_part(
                 art.confirmed_contour_hash = None
                 art.confirmed_contour_face_ref = None
                 art.confirmed_contour_data = None
-            rev_row.metrics = resp["metrics"]
+            rev_row.metrics = metrics
             rev_row.geometry_hash = new_hash
+            if rep.ok:
+                resp["metrics"] = _shown_metrics(art, rev_row.rev, snap_preview["features"], rep.body)
         elif rep.release_blocked or art.confirmed_contour_hash:
             art.is_stale = True
             art.stale_reason = (
@@ -1062,9 +1103,18 @@ def api_rebind_part(
     rev_row = _get_latest_revision(db, art)
     _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "rebind")
 
-    feature_id = str(payload["featureId"])
-    new_face_ref = payload["newFaceRef"]
+    feature_id = payload.get("featureId")
+    try:
+        face_ref_from_json(payload.get("newFaceRef"))
+    except InvalidFaceRefError as exc:
+        raise _invalid_face_ref(principal, str(exc)) from exc
+    new_face_ref = {k: v for k, v in payload["newFaceRef"].items() if k != "evidence"}
     feats = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+    if not isinstance(feature_id, str) or all(f.feature_id != feature_id for f in feats):
+        raise ProblemError(
+            422, "INVALID_SCHEMA", "Feature not found", "featureId does not name a feature of this part.",
+            "Send the featureId of a feature that needs a face.", trace_id=principal.trace_id,
+        )
     cache_key = (art.artifact_id, rev_row.rev)
     cache = _private_cache(cache_key)
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
@@ -1086,7 +1136,7 @@ def api_rebind_part(
             art.confirmed_contour_data = None
         rev_row.metrics = metrics
         rev_row.geometry_hash = ghash
-        out["metrics"] = metrics
+        out["metrics"] = _shown_metrics(art, rev_row.rev, snap["features"], rep.body) if rep.ok else metrics
         out["mesh"] = tessellate_body(rep.body)
         out["geometryHash"] = ghash
     log_audit(
@@ -1100,6 +1150,82 @@ def api_rebind_part(
     )
     _commit_and_publish_cache(db, cache_key, new_ver, cache)
     return out
+
+
+def _confirmed_face(art: Artifact, rev_row: Revision, body: BodyResult) -> TopoRef | None:
+    """The face with a confirmed contour of this very revision. None: nothing is confirmed for it, or it is known as stale.
+
+    Raises ContourNotCurrentError if there is a confirmation, but its face is not certain any more.
+    """
+    if art.is_stale or not art.confirmed_contour_face_ref or rev_row.rev != art.current_rev:
+        return None
+    if art.confirmed_contour_hash != rev_row.geometry_hash:
+        raise ContourNotCurrentError(f"The contour was confirmed for other geometry; {RECONFIRM}")
+    data = art.confirmed_contour_data
+    contour = data if data and data.get("rev") == rev_row.rev else None
+    return find_confirmed_face(body, art.confirmed_contour_face_ref, contour, rev_row.metrics)
+
+
+def _requested_face(
+    principal: Principal, art: Artifact, rev_row: Revision, body: BodyResult, face_ref: str | None
+) -> TopoRef:
+    """Face of a DXF or of the loops: the given one, else the confirmed one, else the first horizontal one."""
+    try:
+        if not face_ref or face_ref == art.confirmed_contour_face_ref:
+            if confirmed := _confirmed_face(art, rev_row, body):
+                return confirmed
+        if face_ref:
+            return parse_face_ref(face_ref)
+    except ContourNotCurrentError as exc:
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "The confirmed contour does not match the present geometry",
+            str(exc),
+            "Select the face, check its loops and confirm the contour again.",
+            trace_id=principal.trace_id,
+        ) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
+    top = next((f for f in body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
+    if top is None:
+        raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify face_ref.", trace_id=principal.trace_id)
+    return top.topo_ref
+
+
+def _invalid_face_ref(principal: Principal, detail: str) -> ProblemError:
+    return ProblemError(
+        422, "INVALID_SCHEMA", "Face reference cannot be read", detail,
+        "Send the topoRef of a face from GET /v1/artifacts/{id}.", trace_id=principal.trace_id,
+    )
+
+
+def _selected_face(principal: Principal, art: Artifact, rev_row: Revision, rep: RebuildReport, ref: Any) -> TopoRef:
+    """The face a person has selected. Evidence sent with it shows if the part has changed on the server meanwhile."""
+    try:
+        name = face_ref_from_json(ref)
+        if "evidence" not in ref or rep.body is None or not rep.ok:
+            return name
+        features = [Feature.from_dict(f) for f in rev_row.snapshot.get("features", [])]
+        return PartFaces(art.artifact_id, rev_row.rev, features, rep.body).find(name.canonical, ref["evidence"]).topo_ref
+    except InvalidFaceRefError as exc:
+        raise _invalid_face_ref(principal, str(exc)) from exc
+    except MateRefError as exc:
+        if exc.reason == "INVALID":
+            raise _invalid_face_ref(principal, str(exc)) from exc
+        raise ProblemError(
+            409,
+            "CONTOUR_UNCONFIRMED",
+            "The selected face is not certain in the present geometry",
+            str(exc),
+            "Reload the part, select the face, check its loops and confirm the contour again.",
+            trace_id=principal.trace_id,
+        ) from exc
+
+
+def _face_problem(principal: Principal, exc: KernelError) -> ProblemError:
+    title = "Non-planar face rejected" if isinstance(exc, NonPlanarFaceError) else "Face cannot be used"
+    return ProblemError(422, "NON_PLANAR_FACE", title, str(exc), "Select a planar face.", trace_id=principal.trace_id)
 
 
 @app.get("/v1/parts/{artifact_id}/face-loops")
@@ -1116,18 +1242,11 @@ def api_get_face_loops(
     rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
-    if face_ref:
-        parts = face_ref.split(":", 2)
-        tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
-    else:
-        top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-        if top is None:
-            raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify face_ref.", trace_id=principal.trace_id)
-        tref = top.topo_ref
+    tref = _requested_face(principal, art, rev_row, rep.body, face_ref)
     try:
         loops = extract_face_loops(rep.body, tref)
-    except NonPlanarFaceError as exc:
-        raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
     return {
         **loops,
         "artifactId": art.artifact_id,
@@ -1159,19 +1278,20 @@ def api_confirm_contour(
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
 
-    face_ref_dict = payload.get("faceRef")
-    if face_ref_dict:
-        tref = TopoRef.from_dict(face_ref_dict)
+    if (face_ref := payload.get("faceRef")) is not None:
+        tref = _selected_face(principal, art, rev_row, rep, face_ref)
     else:
-        top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-        if top is None:
+        up = [f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99]
+        if len(up) > 1:  # choosing one of them would be choosing for the person
+            raise ProblemError(422, "FACE_NOT_SELECTED", "No face is selected", f"{len(up)} planar faces look up, so none of them is taken by default.", "Select a face and send its faceRef.", trace_id=principal.trace_id)
+        if not up:
             raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify faceRef.", trace_id=principal.trace_id)
-        tref = top.topo_ref
+        tref = up[0].topo_ref
 
     try:
         loops = extract_face_loops(rep.body, tref)
-    except NonPlanarFaceError as exc:
-        raise ProblemError(422, "NON_PLANAR_FACE", "Non-planar face rejected", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
+    except KernelError as exc:
+        raise _face_problem(principal, exc) from exc
 
     metrics = rep.body.to_metrics_dict()
     ghash = compute_geometry_hash(metrics, snapshot=rev_row.snapshot)
@@ -1223,6 +1343,8 @@ def api_export_part(
         raise ProblemError(422, "NO_BODY", "No body to export", "Rebuild part first.", "Fix geometry.", trace_id=principal.trace_id)
 
     fmt_low = fmt.lower()
+    face_headers: dict[str, str] = {}
+    face_meta: dict[str, str] = {}
     if fmt_low == "step":
         data = export_step_bytes(rep.body.shape)
         media = "application/step"
@@ -1232,19 +1354,28 @@ def api_export_part(
         media = "model/stl"
         ext = "stl"
     elif fmt_low == "dxf":
-        if face_ref:
-            parts = face_ref.split(":", 2)
-            tref = TopoRef(feature_id=parts[0], entity_type=parts[1], local_key=parts[2])  # type: ignore[arg-type]
-        else:
-            top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-            if top is None:
-                raise ProblemError(422, "NO_PLANAR_FACE", "No planar face found", "Select a planar face.", "Specify face_ref.", trace_id=principal.trace_id)
-            tref = top.topo_ref
+        # A file for cutting shows a face that was named or confirmed, never one the server picked (SLD-DXF-SELECTION)
+        if not face_ref:
+            try:
+                confirmed = _confirmed_face(art, rev_row, rep.body)
+            except (ContourNotCurrentError, KernelError):
+                confirmed = None  # _requested_face explains why
+            else:
+                if confirmed is None:
+                    raise ProblemError(
+                        422, "FACE_NOT_SELECTED", "No face is selected for the DXF",
+                        "The request names no face and this revision has no current confirmed contour.",
+                        "Select a planar face and send face_ref, or confirm its contour first.", trace_id=principal.trace_id,
+                    )
+        tref = _requested_face(principal, art, rev_row, rep.body, face_ref)
         try:
             data, meta = export_face_dxf_bytes(rep.body, tref)
         except (NonPlanarFaceError, KernelError) as exc:
             raise ProblemError(422, "NON_PLANAR_FACE", "DXF export failed", str(exc), "Select a planar face.", trace_id=principal.trace_id) from exc
-        _ = meta
+        # The answer and the audit log say which face it was and why
+        chosen = "explicit" if face_ref else "confirmed"
+        face_meta = {"faceRef": meta["faceRef"]["canonical"], "faceSelection": chosen}
+        face_headers = {"X-Face-Ref": quote(face_meta["faceRef"], safe=":"), "X-Face-Selection": chosen}
         media = "application/dxf"
         ext = "dxf"
     else:
@@ -1258,7 +1389,7 @@ def api_export_part(
         target_type="artifact",
         target_id=art.artifact_id,
         new_rev=art.current_rev,
-        meta={"format": fmt_low, "sha256": blob_info["sha256"], "byteLength": blob_info["byteLength"]},
+        meta={"format": fmt_low, "sha256": blob_info["sha256"], "byteLength": blob_info["byteLength"], **face_meta},
     )
     db.commit()
     return Response(
@@ -1267,6 +1398,7 @@ def api_export_part(
         headers={
             "Content-Disposition": f'attachment; filename="{art.artifact_id}_r{art.current_rev}.{ext}"',
             "X-Content-SHA256": blob_info["sha256"],
+            **face_headers,
         },
     )
 
@@ -1421,14 +1553,21 @@ def api_update_occurrence(
     found = next((o for o in occs if o["occurrenceId"] == occ_id), None)
     if found is None:
         raise ProblemError(404, "OCCURRENCE_NOT_FOUND", "Occurrence not found", f"'{occ_id}' not found.", "Check occurrence ID.", trace_id=principal.trace_id)
+    moved = False
     if "partRev" in payload:
         new_rev = int(payload["partRev"])
         _load_part_revision_or_404(db, principal, found["partId"], new_rev)
+        moved = new_rev != int(found.get("partRev", 1))
         found["partRev"] = new_rev
     for k in ("visible", "grounded", "transform", "name", "pinReason"):
         if k in payload:
             found[k] = payload[k]
     snap["occurrences"] = occs
+    if moved and has_face_mates(snap):
+        resolver = _mate_resolver(db, principal, art)
+        if issues := resolver.issues(snap, occ_id):
+            raise resolver.refuse(issues)
+        snap = resolver.with_evidence(snap)
     _claim_or_409(db, principal, art)
     _recheck_immutable_after_claim(db, principal, art, rev_row, "update_occurrence")
     rev_row.snapshot = snap
@@ -1444,31 +1583,32 @@ def api_solve_assembly(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    occs = [
-        Occurrence(
-            occurrence_id=o["occurrenceId"],
-            part_id=o["partId"],
-            part_rev=int(o["partRev"]),
-            article=o["article"],
-            material_code=o.get("materialCode", "STEEL_S235"),
-            visible=bool(o.get("visible", True)),
-            grounded=bool(o.get("grounded", False)),
-            transform=RigidTransform.from_dict(o.get("transform")),
-        )
-        for o in payload.get("occurrences", [])
-    ]
-    mates = [
-        Mate(
-            mate_id=m["mateId"],
-            kind=m["kind"],
-            occ_a=m["occA"],
-            ref_a=m["refA"],
-            occ_b=m["occB"],
-            ref_b=m["refB"],
-            parameters=m.get("parameters", {}),
-        )
-        for m in payload.get("mates", [])
-    ]
+    snapshot = {k: payload.get(k) or [] for k in ("occurrences", "mates")}
+    try:
+        occs = [
+            Occurrence(
+                occurrence_id=str(o["occurrenceId"]),
+                part_id=o["partId"],
+                part_rev=int(o["partRev"]),
+                article=o["article"],
+                material_code=o.get("materialCode", "STEEL_S235"),
+                visible=bool(o.get("visible", True)),
+                grounded=bool(o.get("grounded", False)),
+                transform=RigidTransform.from_dict(o.get("transform")),
+            )
+            for o in snapshot["occurrences"]
+        ]
+        tolerance = float(payload.get("toleranceMm", 0.01))
+        if not all(np.isfinite(list(o.transform.to_dict().values())).all() for o in occs) or not np.isfinite(tolerance):
+            raise ValueError("positions and tolerance are finite numbers")
+        if len({o.occurrence_id for o in occs}) != len(occs):
+            raise ValueError("occurrenceId is not unique")
+        if not isinstance(snapshot["mates"], list):
+            raise TypeError("mates is a list")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise invalid_mate(principal, f"{type(exc).__name__}: {exc}") from exc
+    # Every face is proven before anything is solved
+    mates = _mate_resolver(db, principal, art).solver_mates(snapshot)
     # Load bodies strictly keyed by (partId, partRev) — NEVER substitute latest revision or dummy box!
     bodies_by_rev: dict[str, Any] = {}
     for o in occs:
@@ -1497,8 +1637,7 @@ def api_solve_assembly(
     solve_res = solve_assembly(occs_solver, mates, bodies_by_rev)
     for o in occs_solver:
         o.transform = solve_res.transforms[o.occurrence_id]
-    clash_res = detect_clashes(occs_solver, bodies_by_rev, tolerance_mm=float(payload.get("toleranceMm", 0.01)))
-    _ = art
+    clash_res = detect_clashes(occs_solver, bodies_by_rev, tolerance_mm=tolerance)
     return {"solve": solve_res.to_dict(), "clashes": clash_res}
 
 

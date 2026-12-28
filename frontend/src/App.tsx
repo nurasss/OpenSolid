@@ -13,10 +13,21 @@ import {
   Scissors,
   Wifi,
 } from 'lucide-react';
-import { DICTS, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
+import { DICTS, faceText, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
 import type { Snapshot } from './lib/conflictMerge';
-import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './lib/outbox';
+import { assemblyOf, type Assembly } from './lib/assembly';
+import {
+  confirmedFace,
+  faceForDxf,
+  facesToChoose,
+  hintFace,
+  pickedFace,
+  pickFace,
+  shownGeometry,
+  type FacePick,
+} from './lib/faceSelection';
+import { changeOutbox, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { can } from './lib/permissions';
 import { isWaiting } from './lib/retryPolicy';
@@ -35,6 +46,7 @@ import type {
   TopoRef,
   TransferItem,
 } from './lib/types';
+import { AssemblyEditor } from './components/AssemblyEditor';
 import { ConflictPanel, nextAttemptText } from './components/ConflictPanel';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
 import { RebindModal } from './components/RebindModal';
@@ -88,8 +100,11 @@ function Workspace({ session }: { session: Session | null }) {
   const [part, setPart] = useState<ArtifactData | null>(null);
   const [asm, setAsm] = useState<ArtifactData | null>(null);
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
-  const [selectedFaceRef, setSelectedFaceRef] = useState<string | null>(null);
+  // What a person has picked. A highlighted face without a pick is a hint and is never sent
+  const [facePick, setFacePick] = useState<FacePick | null>(null);
   const [occurrences, setOccurrences] = useState<OccurrenceItem[]>([]);
+  // Unsaved assembly changes, one per assembly, with the state each was started from
+  const [asmDrafts, setAsmDrafts] = useState<Record<string, { base: ArtifactData; now: Assembly }>>({});
   const [bomLines, setBomLines] = useState<BomLine[]>([]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
@@ -189,6 +204,22 @@ function Workspace({ session }: { session: Session | null }) {
     void refreshConflicts();
   }, [refreshConflicts]);
 
+  const partRef = useRef<ArtifactData | null>(null);
+  partRef.current = part;
+  const geometryKey = part ? shownGeometry(part) : '';
+  // Another part, project, revision or geometry on the screen: the person has not seen its faces yet
+  useEffect(() => setFacePick(null), [geometryKey]);
+  useEffect(() => {
+    const unselect = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFacePick(null);
+    };
+    window.addEventListener('keydown', unselect);
+    return () => window.removeEventListener('keydown', unselect);
+  }, []);
+  const handlePickFace = useCallback((canonical: string) => setFacePick(pickFace(partRef.current, canonical)), []);
+  const picked = pickedFace(part, facePick);
+  const hint = picked ? null : hintFace(part);
+
   // The latest choice of the user. A background refresh repeats it and never brings back an older one.
   const wanted = useRef({ project: '', part: '', asm: '' });
   const stateRequest = useRef(0);
@@ -196,6 +227,9 @@ function Workspace({ session }: { session: Session | null }) {
     async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
       const request = ++stateRequest.current;
       const outdated = () => request !== stateRequest.current;
+      if ((preferPartId && preferPartId !== partRef.current?.artifactId) || (targetProjectId && targetProjectId !== partRef.current?.projectId)) {
+        setFacePick(null);
+      }
       wanted.current = {
         project: targetProjectId ?? wanted.current.project,
         part: preferPartId ?? wanted.current.part,
@@ -237,21 +271,10 @@ function Workspace({ session }: { session: Session | null }) {
           setRevisions(rData);
           const feats = pData.snapshot?.features || [];
           setSelectedFeatureId((prev) => (prev && feats.some((f) => f.featureId === prev) ? prev : feats[0]?.featureId || null));
-          if (pData.metrics?.faces?.length) {
-            const top = pData.metrics.faces.find((f) => f.isPlanar && f.normal[2] > 0.99);
-            setSelectedFaceRef((prev) =>
-              prev && pData.metrics.faces.some((f) => f.topoRef.canonical === prev)
-                ? prev
-                : (top ? top.topoRef.canonical : pData.metrics.faces[0].topoRef.canonical),
-            );
-          } else {
-            setSelectedFaceRef(null);
-          }
         } else {
           setPart(null);
           setRevisions([]);
           setSelectedFeatureId(null);
-          setSelectedFaceRef(null);
         }
 
         if (selAsmId) {
@@ -326,11 +349,13 @@ function Workspace({ session }: { session: Session | null }) {
         auth: () => (!live.current.offline && can(live.current.auth, 'edit') ? live.current.auth : null),
         change: (change) => live.current.editOutbox(change),
         deliver: (who, entry) =>
-          api.rebuildPart(who, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
-            expectedRev: entry.baseRev ?? null,
-            expectedSnapshotVersion: entry.snapshotVersion ?? null,
-            idempotencyKey: entry.idempotencyKey,
-          }),
+          entry.operationKind === 'create_revision'
+            ? api.createRevision(who, entry.artifactId, entry.body.snapshot, entry.baseRev ?? 0, entry.snapshotVersion ?? 0, entry.idempotencyKey)
+            : api.rebuildPart(who, entry.artifactId, entry.body.features || [], false, entry.body.sketches, {
+                expectedRev: entry.baseRev ?? null,
+                expectedSnapshotVersion: entry.snapshotVersion ?? null,
+                idempotencyKey: entry.idempotencyKey,
+              }),
         settled: (...result) => void live.current.handleSettled(...result),
       }),
   );
@@ -400,6 +425,55 @@ function Workspace({ session }: { session: Session | null }) {
     return true;
   };
 
+  const dropDraft = (asmId: string) =>
+    setAsmDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== asmId)));
+
+  const setAsmDraft = (next: Assembly | null) => {
+    if (!asm) return;
+    if (!next) dropDraft(asm.artifactId);
+    else setAsmDrafts((all) => ({ ...all, [asm.artifactId]: { base: all[asm.artifactId]?.base ?? asm, now: next } }));
+  };
+
+  /** A new assembly revision goes the way of every edit: stored first, then sent, never lost on refusal */
+  const submitAssembly = async (next: Assembly) => {
+    if (!asm) return;
+    if (!can(auth, 'edit')) {
+      setErrorBanner({ cause: `${dict.labelRole}: ${role}`, safety: dict.retry.notStarted, next: dict.retry.role });
+      return;
+    }
+    const base = asmDrafts[asm.artifactId]?.base ?? asm;
+    const entry = newRevisionEntry(
+      auth,
+      { projectId: asm.projectId, artifactId: asm.artifactId, baseRev: base.currentRev, snapshotVersion: base.snapshotVersion ?? 1 },
+      { ...base.snapshot, occurrences: next.occurrences, mates: next.mates },
+      'pending',
+    );
+    if (offline) {
+      editOutbox((all) => [...all, entry]);
+      dropDraft(asm.artifactId);
+      setLastMsg(`${dict.labelOfflineQueue}: +1 (${asm.artifactId})`);
+      return;
+    }
+    const outcome = await sender.submit(entry);
+    // A refusal that leaves nothing in the queue keeps the draft in front of the user
+    if (outcome !== 'refused' || loadOutbox().some((e) => e.id === entry.id)) dropDraft(asm.artifactId);
+    if (outcome === 'waiting') setLastMsg(`${dict.labelOfflineQueue}: +1 (${asm.artifactId})`);
+    if (outcome !== 'saved') return;
+    await refreshProjectState();
+    setLastMsg(`${dict.mates.saved}: ${asm.artifactId}`);
+  };
+
+  const handleCreateAssembly = async () => {
+    if (!projectId) return;
+    const title = `${dict.mates.assembly} ${artifacts.filter((a) => a.kind === 'assembly').length + 1}`;
+    try {
+      const created = await api.createArtifact(auth, projectId, { kind: 'assembly', title, snapshot: { occurrences: [], mates: [] } });
+      await refreshProjectState(projectId, activePartId, created.artifactId);
+    } catch (err) {
+      handleProblem(err);
+    }
+  };
+
   /** Asks for an attempt now. A pause set by the server and a lost session still apply. */
   const handleResend = async (entry: OutboxEntry) => {
     if (entry.status === 'failed') {
@@ -422,7 +496,10 @@ function Workspace({ session }: { session: Session | null }) {
     try {
       const res = await api.resolveConflict(auth, c, action, key, merged);
       editOutbox((all) => all.filter((e) => e.conflictId !== c.conflictId));
-      await refreshProjectState(c.projectId, res.newArtifactId ?? c.artifactId);
+      const target = res.newArtifactId ?? c.artifactId;
+      // The new or merged document may be an assembly, which has its own selection
+      const isAsm = artifacts.some((a) => a.artifactId === c.artifactId && a.kind === 'assembly');
+      await refreshProjectState(c.projectId, isAsm ? undefined : target, isAsm ? target : undefined);
       setLastMsg(
         res.newArtifactId
           ? `${dict.conflict.copied}: ${res.newArtifactId}`
@@ -472,6 +549,11 @@ function Workspace({ session }: { session: Session | null }) {
         : e,
     );
   const attentionCount = openConflicts.length + preservedEntries.length;
+  const queuedAsm = ownEntries.find((e) => e.artifactId === asm?.artifactId && e.operationKind === 'create_revision' && isWaiting(e));
+  const queuedSnapshot = useMemo(
+    () => (queuedAsm ? assemblyOf(queuedAsm.body.snapshot as ArtifactData['snapshot']) : null),
+    [queuedAsm?.id], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const handleLoadDemo = async (): Promise<boolean> => {
     try {
@@ -663,25 +745,48 @@ function Workspace({ session }: { session: Session | null }) {
     }
   };
 
-  const handleConfirmContour = useCallback(async () => {
+  // The part on the screen may already be the previous one while the next is loading
+  const askForFace = () => setErrorBanner({ cause: dict.face.notPicked, safety: '—', next: dict.face.pickFirst });
+  const shownIsWanted = () =>
+    part !== null && wanted.current.part === part.artifactId && wanted.current.project === part.projectId;
+
+  const handleConfirmContour = async () => {
     if (!part) return;
+    if (!picked || !shownIsWanted()) {
+      askForFace();
+      return;
+    }
     try {
-      const f = part.metrics.faces.find((x) => x.topoRef.canonical === selectedFaceRef);
-      const res = await api.confirmContour(auth, part.artifactId, f?.topoRef);
-      await refreshProjectState(projectId, part.artifactId);
-      setLastMsg(`${dict.contourConfirmed}: ${res.loops.loopCount} loops, ${res.loops.thicknessMm} mm`);
+      const res = await api.confirmContour(auth, part.artifactId, picked.topoRef);
+      // Somebody may have moved on to another part meanwhile: a late answer must not bring this one back
+      if (shownIsWanted()) await refreshProjectState(projectId, part.artifactId);
+      setLastMsg(`${dict.contourConfirmed}: ${part.artifactId}, ${res.confirmedFaceRef}, ${res.loops.loopCount} loops, ${res.loops.thicknessMm} mm`);
     } catch (err) {
       handleProblem(err);
     }
-  }, [part, selectedFaceRef, auth, projectId, refreshProjectState, dict.contourConfirmed, handleProblem]);
+  };
 
   const handleExportFormat = async (fmt: 'step' | 'stl' | 'dxf') => {
     if (!part) return;
+    const face = fmt === 'dxf' ? faceForDxf(part, facePick) : null;
+    if (fmt === 'dxf' && (!face || !shownIsWanted())) {
+      askForFace();
+      return;
+    }
     try {
-      const q = fmt === 'dxf' && selectedFaceRef ? `?face_ref=${encodeURIComponent(selectedFaceRef)}` : '';
-      const { blob, filename } = await api.downloadBinary(auth, `/v1/parts/${part.artifactId}/export/${fmt}${q}`);
+      const q = face ? `?face_ref=${encodeURIComponent(face.topoRef.canonical)}` : '';
+      const { blob, filename, faceRef } = await api.downloadBinary(auth, `/v1/parts/${part.artifactId}/export/${fmt}${q}`);
+      if (face) {
+        // The request names the face only. If the part was edited meanwhile, the name may be another face
+        const now = await api.getArtifact(auth, part.artifactId);
+        if (shownGeometry(now) !== shownGeometry(part) || (faceRef !== null && faceRef !== face.topoRef.canonical)) {
+          if (shownIsWanted()) await refreshProjectState(projectId, part.artifactId);
+          setErrorBanner({ cause: dict.face.changed, safety: '—', next: dict.face.changedNext });
+          return;
+        }
+      }
       downloadBlob(blob, filename);
-      setLastMsg(`Exported ${filename}`);
+      setLastMsg(`Exported ${filename}${face ? ` (${face.topoRef.canonical})` : ''}`);
     } catch (err) {
       handleProblem(err);
     }
@@ -719,10 +824,15 @@ function Workspace({ session }: { session: Session | null }) {
     try {
       let env: unknown;
       if (routeId === 'X32') {
+        const contourFace = confirmedFace(part);
+        if (!contourFace || !shownIsWanted()) {
+          setErrorBanner({ cause: dict.face.noContour, safety: '—', next: dict.face.noContourNext });
+          return;
+        }
         const realLoops = await api.getFaceLoops(
           auth,
           part.artifactId,
-          part.confirmedContourFaceRef || selectedFaceRef,
+          contourFace.topoRef.canonical,
           part.rev || part.currentRev,
         );
         env = {
@@ -808,7 +918,6 @@ function Workspace({ session }: { session: Session | null }) {
     part?.snapshot?.features?.[0] ||
     null;
 
-  const topFace = part?.metrics?.faces?.find((f) => f.isPlanar && f.normal[2] > 0.99);
   const volumeDisplay = useMemo(() => {
     const v = part?.metrics?.volumeMm3 ?? 0;
     const factor = units === 'cm' ? 0.001 : units === 'm' ? 1e-9 : 1;
@@ -848,6 +957,9 @@ function Workspace({ session }: { session: Session | null }) {
             }}
           >
             <Scissors size={13} /> {dict.modeSection}
+          </button>
+          <button className={`btn btn-sm ${mode === 'assembly' ? 'btn-active' : ''}`} data-testid="mode-assembly" onClick={() => setMode('assembly')}>
+            <Layers size={13} /> {dict.mates.mode}
           </button>
         </nav>
 
@@ -1001,25 +1113,35 @@ function Workspace({ session }: { session: Session | null }) {
 
                 <div className="os-tree-group-label">{dict.treeFaces}</div>
                 <ul className="os-tree" role="tree" aria-label={dict.treeFaces}>
-                  {(part.metrics?.faces || []).slice(0, 8).map((f) => (
-                    <li
-                      key={f.topoRef.canonical}
-                      role="treeitem"
-                      tabIndex={0}
-                      aria-selected={selectedFaceRef === f.topoRef.canonical}
-                      className="os-tree-item"
-                      onClick={() => setSelectedFaceRef(f.topoRef.canonical)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedFaceRef(f.topoRef.canonical);
-                        }
-                      }}
-                    >
-                      <span className="os-tree-label os-mono" style={{ fontSize: 11 }}>{f.topoRef.localKey}</span>
-                      <span className="badge badge-neutral">{f.loopCount} L</span>
-                    </li>
-                  ))}
+                  {facesToChoose(part).map((f) => {
+                    const isPicked = picked?.topoRef.canonical === f.topoRef.canonical;
+                    const isHint = hint?.topoRef.canonical === f.topoRef.canonical;
+                    return (
+                      <li
+                        key={f.topoRef.canonical}
+                        role="treeitem"
+                        tabIndex={0}
+                        aria-selected={isPicked}
+                        className={`os-tree-item${isHint ? ' os-tree-item-hint' : ''}`}
+                        title={f.topoRef.canonical}
+                        data-face={f.topoRef.canonical}
+                        onClick={() => handlePickFace(f.topoRef.canonical)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handlePickFace(f.topoRef.canonical);
+                          }
+                        }}
+                      >
+                        <span className="os-tree-label os-mono" style={{ fontSize: 11 }}>
+                          {f.topoRef.featureId} · {f.topoRef.localKey}
+                          <span className="os-face-place">{faceText(f, units, locale, dict)}</span>
+                        </span>
+                        {isHint && <span className="badge badge-neutral">{dict.face.hint}</span>}
+                        <span className="badge badge-neutral">{f.loopCount} L</span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}
@@ -1068,6 +1190,25 @@ function Workspace({ session }: { session: Session | null }) {
               onApplyProfileToPart={(kind, prof, dist, sk) => void handleApplySketchProfile(kind, prof, dist, sk)}
               onError={handleProblem}
             />
+          ) : mode === 'assembly' ? (
+            <AssemblyEditor
+              key={asm?.artifactId ?? 'none'}
+              auth={auth}
+              dict={dict}
+              locale={locale}
+              units={units}
+              asm={asm}
+              assemblies={artifacts.filter((a) => a.kind === 'assembly')}
+              parts={allParts}
+              canEdit={can(auth, 'edit')}
+              draft={(asm && asmDrafts[asm.artifactId]) || null}
+              queued={queuedSnapshot}
+              onDraft={setAsmDraft}
+              onSave={(next) => void submitAssembly(next)}
+              onSelect={(id) => void refreshProjectState(projectId, activePartId, id)}
+              onCreate={() => void handleCreateAssembly()}
+              onError={handleProblem}
+            />
           ) : !part ? (
             <div className="os-empty">
               <Box size={40} color="#1456b8" />
@@ -1094,7 +1235,7 @@ function Workspace({ session }: { session: Session | null }) {
                 </div>
                 <div className="os-metric">
                   <span className="os-metric-label">{dict.labelLoops}</span>
-                  <span className="os-metric-val" data-testid="loops-value">{topFace?.loopCount ?? 0}</span>
+                  <span className="os-metric-val" data-testid="loops-value">{(picked ?? hint)?.loopCount ?? 0}</span>
                 </div>
                 <div className="os-metric">
                   <span className="os-metric-label">{dict.labelSolids}</span>
@@ -1142,8 +1283,9 @@ function Workspace({ session }: { session: Session | null }) {
 
               <Viewport3D
                 mesh={part?.mesh}
-                selectedFaceRef={selectedFaceRef}
-                onSelectFace={setSelectedFaceRef}
+                selectedFaceRef={picked?.topoRef.canonical ?? null}
+                hintFaceRef={hint?.topoRef.canonical ?? null}
+                onSelectFace={handlePickFace}
                 sectionEnabled={mode === 'section'}
                 sectionZ={sectionZ}
                 highlightError={Boolean(part?.releaseBlocked)}
@@ -1183,7 +1325,9 @@ function Workspace({ session }: { session: Session | null }) {
           artifact={part}
           allParts={allParts}
           selectedFeature={selectedFeature}
-          selectedFaceRef={selectedFaceRef}
+          units={units}
+          pickedFace={picked}
+          hintFace={hint}
           occurrences={occurrences}
           bomLines={bomLines}
           transfers={transfers}
@@ -1289,7 +1433,9 @@ function Workspace({ session }: { session: Session | null }) {
       {rebindOpen && part?.rebuild?.diagnostics?.[0] && (
         <RebindModal
           diagnostic={part.rebuild.diagnostics[0]}
-          availableFaces={part.metrics.faces.map((f) => f.topoRef)}
+          availableFaces={part.metrics.faces}
+          units={units}
+          locale={locale}
           dict={dict}
           onClose={() => setRebindOpen(false)}
           onConfirm={(fid, ref) => void handleRebindConfirm(fid, ref)}

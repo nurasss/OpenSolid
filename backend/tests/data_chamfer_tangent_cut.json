@@ -1,0 +1,100 @@
+{
+ "rebuild": [
+  500,
+  "text/plain; charset=utf-8"
+ ],
+ "create_revision": [
+  500,
+  "text/plain; charset=utf-8"
+ ],
+ "db_unchanged": true,
+ "get_after": 200,
+ "features": [
+  [
+   "base",
+   "extrude",
+   {
+    "profile": {
+     "kind": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 100,
+     "height": 50
+    },
+    "distance": 12.0
+   }
+  ],
+  [
+   "f1",
+   "cut",
+   {
+    "profile": {
+     "kind": "circle",
+     "center": [
+      51.0,
+      35.0
+     ],
+     "radius": 6.0
+    },
+    "throughAll": false,
+    "depth": 6.0
+   }
+  ],
+  [
+   "f2",
+   "cut",
+   {
+    "profile": {
+     "kind": "rect",
+     "x": 39,
+     "y": 7,
+     "width": 29,
+     "height": 39
+    },
+    "throughAll": false,
+    "depth": 4.0
+   }
+  ],
+  [
+   "f3",
+   "cut",
+   {
+    "profile": {
+     "kind": "circle",
+     "center": [
+      85.0,
+      33.0
+     ],
+     "radius": 6.0
+    },
+    "throughAll": true
+   }
+  ],
+  [
+   "f4",
+   "cut",
+   {
+    "profile": {
+     "kind": "rect",
+     "x": 69,
+     "y": 39,
+     "width": 28,
+     "height": 27
+    },
+    "throughAll": true
+   }
+  ],
+  [
+   "f5",
+   "chamfer",
+   {
+    "distance": 0.5,
+    "targetFaceRef": {
+     "featureId": "base",
+     "localKey": "bottom",
+     "entityType": "face"
+    }
+   }
+  ]
+ ]
+}

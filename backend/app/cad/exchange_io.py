@@ -22,7 +22,7 @@ from OCP.STEPControl import (
     STEPControl_Writer,
 )
 from OCP.StlAPI import StlAPI_Writer
-from OCP.TopAbs import TopAbs_SOLID, TopAbs_WIRE
+from OCP.TopAbs import TopAbs_REVERSED, TopAbs_SOLID, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Shape
 
@@ -31,6 +31,7 @@ from app.cad.kernel import (
     KernelError,
     check_closed_manifold,
     compute_volume,
+    extent_along,
     face_properties,
 )
 from app.cad.sandbox_parser import run_sandboxed_parser
@@ -165,6 +166,8 @@ def _wire_to_2d_loop(
         if not BRep_Tool.Degenerated_s(edge):
             curve = BRepAdaptor_Curve(edge)
             u0, u1 = curve.FirstParameter(), curve.LastParameter()
+            if edge.Orientation() == TopAbs_REVERSED:  # the wire passes this edge from its end
+                u0, u1 = u1, u0
             steps = 24 if curve.GetType() == GeomAbs_Circle else (1 if curve.GetType() == 0 else 16)
             for s in range(steps):
                 u = u0 + (u1 - u0) * (s / steps)
@@ -196,6 +199,8 @@ def extract_face_loops(body: BodyResult, face_ref: TopoRef) -> dict[str, Any]:
 
     Raises NonPlanarFaceError if the selected face is curved / non-planar.
     """
+    if face_ref.entity_type != "face":
+        raise KernelError(f"'{face_ref.canonical}' is not a face.")
     res = body.registry.resolve(face_ref)
     if not res.ok or res.shape is None:
         raise KernelError(f"Face ref '{face_ref.canonical}' cannot be resolved ({res.status}).")
@@ -231,11 +236,7 @@ def extract_face_loops(body: BodyResult, face_ref: TopoRef) -> dict[str, Any]:
                     inner_loops.append(pts)
         w_exp.Next()
 
-    # Estimate sheet thickness along face normal from body bbox projection
-    nx, ny, nz = normal
-    bb = body.bbox
-    sx, sy, sz = bb.size
-    thickness = abs(nx) * sx + abs(ny) * sy + abs(nz) * sz
+    thickness = extent_along(body, normal)
 
     # Sort inner loops deterministically by centroid
     inner_loops.sort(

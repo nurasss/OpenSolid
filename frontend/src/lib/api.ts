@@ -1,3 +1,4 @@
+import type { Assembly, SolveAnswer } from './assembly';
 import { can, type Permission } from './permissions';
 import { parseRetryAfter } from './retryAfter';
 import type {
@@ -15,6 +16,7 @@ import type {
   SketchPoint,
   SketchProfile,
   TransferItem,
+  TopoRef,
 } from './types';
 
 export interface ApiAuth {
@@ -204,7 +206,8 @@ export const api = {
     return reqJson<FaceLoopsData>(`/v1/parts/${artifactId}/face-loops${q ? `?${q}` : ''}`, auth);
   },
 
-  confirmContour: (auth: ApiAuth, artifactId: string, faceRef?: unknown) =>
+  // The server would choose a face for an empty request, so the face is not optional here
+  confirmContour: (auth: ApiAuth, artifactId: string, faceRef: TopoRef) =>
     reqJson<{
       artifactId: string;
       rev: number;
@@ -214,7 +217,7 @@ export const api = {
     }>(`/v1/parts/${artifactId}/confirm-contour`, auth, {
       need: ['review'],
       method: 'POST',
-      body: JSON.stringify(faceRef ? { faceRef } : {}),
+      body: JSON.stringify({ faceRef }),
     }),
 
   createRevision: (
@@ -254,6 +257,13 @@ export const api = {
       need: ['edit'],
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  /** Calculates only: nothing is saved */
+  solveAssembly: (auth: ApiAuth, asmId: string, assembly: Assembly) =>
+    reqJson<SolveAnswer>(`/v1/assemblies/${asmId}/solve`, auth, {
+      method: 'POST',
+      body: JSON.stringify({ occurrences: assembly.occurrences, mates: assembly.mates }),
     }),
 
   getSection: (auth: ApiAuth, asmId: string, planeOrigin: number[], planeNormal: number[]) =>
@@ -342,7 +352,7 @@ export const api = {
   openConflict: (
     auth: ApiAuth,
     artifactId: string,
-    edit: { features?: unknown[]; sketches?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
+    edit: { features?: unknown[]; sketches?: unknown; snapshot?: unknown; baseRev?: number | null; baseSnapshotVersion?: number | null },
   ) =>
     reqJson<ConflictItem>(`/v1/artifacts/${artifactId}/conflicts`, auth, {
       need: ['edit'],
@@ -388,6 +398,7 @@ export const api = {
     const blob = await res.blob();
     const disp = res.headers.get('Content-Disposition') || '';
     const m = disp.match(/filename="([^"]+)"/);
-    return { blob, filename: m ? m[1] : 'export.bin' };
+    const face = res.headers.get('X-Face-Ref');
+    return { blob, filename: m ? m[1] : 'export.bin', faceRef: face ? decodeURIComponent(face) : null };
   },
 };

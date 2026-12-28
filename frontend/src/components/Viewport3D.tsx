@@ -6,6 +6,8 @@ import type { MeshPayload } from '../lib/types';
 interface Viewport3DProps {
   mesh?: MeshPayload | null;
   selectedFaceRef: string | null;
+  /** Only drawn, paler than a selected face. */
+  hintFaceRef: string | null;
   onSelectFace: (canonical: string) => void;
   sectionEnabled: boolean;
   sectionZ: number;
@@ -15,6 +17,7 @@ interface Viewport3DProps {
 export function Viewport3D({
   mesh,
   selectedFaceRef,
+  hintFaceRef,
   onSelectFace,
   sectionEnabled,
   sectionZ,
@@ -87,7 +90,15 @@ export function Viewport3D({
     // Click raycasting for planar face selection (SLD-F08)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    // A click selects, turning the model does not: the pointer has to stay where it was pressed
+    let pressed: { x: number; y: number; id: number } | null = null;
     const onPointerDown = (ev: PointerEvent) => {
+      pressed = ev.button === 0 ? { x: ev.clientX, y: ev.clientY, id: ev.pointerId } : null;
+    };
+    const onPointerUp = (ev: PointerEvent) => {
+      const start = pressed;
+      pressed = null;
+      if (!start || start.id !== ev.pointerId || Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 4) return;
       if (!renderer || !cameraRef.current || !modelGroupRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -104,6 +115,7 @@ export function Viewport3D({
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const onResize = () => {
       if (!renderer || !el) return;
@@ -128,6 +140,7 @@ export function Viewport3D({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer?.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer?.domElement.removeEventListener('pointerup', onPointerUp);
       controls.dispose();
       renderer?.dispose();
       if (renderer?.domElement.parentNode === el) {
@@ -179,12 +192,20 @@ export function Viewport3D({
       clippingPlanes: clipPlanes,
     });
 
-    geom.clearGroups();
-    mesh.faceGroups.forEach((fg) => {
-      geom.addGroup(fg.startIndex, fg.count, fg.topoRef === selectedFaceRef ? 1 : 0);
+    const hintMat = new THREE.MeshStandardMaterial({
+      color: highlightError ? baseColor : 0xa9c1e6,
+      metalness: 0.25,
+      roughness: 0.45,
+      side: THREE.DoubleSide,
+      clippingPlanes: clipPlanes,
     });
 
-    const solidMesh = new THREE.Mesh(geom, [baseMat, selMat]);
+    geom.clearGroups();
+    mesh.faceGroups.forEach((fg) => {
+      geom.addGroup(fg.startIndex, fg.count, fg.topoRef === selectedFaceRef ? 1 : fg.topoRef === hintFaceRef ? 2 : 0);
+    });
+
+    const solidMesh = new THREE.Mesh(geom, [baseMat, selMat, hintMat]);
     group.add(solidMesh);
 
     if (mesh.edgeLines.length > 0) {
@@ -202,7 +223,7 @@ export function Viewport3D({
       controlsRef.current.target.copy(geom.boundingSphere.center);
       controlsRef.current.update();
     }
-  }, [mesh, selectedFaceRef, sectionEnabled, sectionZ, highlightError]);
+  }, [mesh, selectedFaceRef, hintFaceRef, sectionEnabled, sectionZ, highlightError]);
 
   return (
     <div
