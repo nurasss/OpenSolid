@@ -31,6 +31,33 @@ PYTHON = {
 }
 # Parts of CPython the server never imports
 UNUSED = ("tkinter", "idlelib", "turtledemo", "ensurepip", "test", "lib2to3")
+# What the geometry kernel's wheel brings along for drawing windows and charts, which the server never does
+CHARTS = ("matplotlib", "mpl_toolkits", "pylab.py", "kiwisolver", "contourpy", "PIL", "pillow.libs", "cycler")
+# Imports every module of the server, then names every native file and Python package that got loaded
+PROBE = r"""
+import importlib, json, os, pkgutil, sys
+sys.path.insert(0, sys.argv[1])
+import app
+for module in pkgutil.walk_packages(app.__path__, "app."):
+    importlib.import_module(module.name)
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.K32EnumProcessModules.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetModuleFileNameW.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+    handles, needed = (wintypes.HMODULE * 4096)(), wintypes.DWORD()
+    assert kernel.K32EnumProcessModules(kernel.GetCurrentProcess(), handles, ctypes.sizeof(handles), ctypes.byref(needed))
+    files, name = [], ctypes.create_unicode_buffer(1024)
+    for handle in handles[: needed.value // ctypes.sizeof(wintypes.HMODULE)]:
+        kernel.GetModuleFileNameW(handle, name, 1024)
+        files.append(name.value)
+else:
+    files = [line.split(maxsplit=5)[5].strip() for line in open("/proc/self/maps") if len(line.split(maxsplit=5)) == 6]
+print(json.dumps({"files": sorted(set(files)), "modules": sorted({m.split(".")[0] for m in sys.modules})}))
+"""
+NATIVE = re.compile(r"\.(pyd|dll|so(\.[\d.]+)?)$", re.IGNORECASE)
 LICENCE_NAME = re.compile(r"(licen[cs]e|copying|copyright|notice|exception|authors)", re.IGNORECASE)
 
 
@@ -120,6 +147,31 @@ def copy_cargo_licences(target: Path) -> list[dict[str, object]]:
     return listing
 
 
+def trim(python: Path, executable: Path) -> None:
+    """Remove the VTK libraries the server does not load and the chart libraries it does not import (size, SLD-PKG)."""
+    out = subprocess.run(
+        [str(executable), "-I", "-B", "-c", PROBE, str(ROOT / "backend")], check=True, capture_output=True, encoding="utf-8"
+    ).stdout
+    loaded = json.loads(out.strip().splitlines()[-1])
+    used = {os.path.normcase(os.path.realpath(f)) for f in loaded["files"]}
+    site = site_packages(python)
+    vtk = [f for folder in ("vtkmodules", "vtk.libs") for f in (site / folder).rglob("*") if f.is_file() and NATIVE.search(f.name)]
+    unused = [f for f in vtk if os.path.normcase(os.path.realpath(f)) not in used]
+    if len(unused) == len(vtk):
+        raise SystemExit("The probe saw no VTK library loaded: nothing can be said to be unused")
+    for f in unused:
+        f.unlink(missing_ok=True)
+    for name in CHARTS:
+        if name.split(".")[0] in loaded["modules"]:
+            raise SystemExit(f"{name} is imported by the server and cannot be removed")
+        path = site / name
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    print(f"Removed {len(unused)} of {len(vtk)} VTK libraries and the chart libraries")
+
+
 def main() -> None:
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -161,6 +213,7 @@ def main() -> None:
     (licences / "INDEX.json").write_text(json.dumps(listing, indent=1, ensure_ascii=False), encoding="utf-8")
 
     # pip and the unused parts go after their licences are recorded
+    trim(python, executable)
     for path in list(site_packages(python).glob("pip*")) + [p for n in UNUSED for p in python.rglob(n) if p.parent.name in ("Lib", "python3.12")]:
         shutil.rmtree(path)
     for extra in ("tcl", "include", "share"):
