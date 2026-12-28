@@ -1,60 +1,65 @@
 #!/usr/bin/env bash
+# The Ubuntu 24.04 x64 package of OpenSolid with its own server inside (docs/ADR-002-desktop-packaging.md).
+# Needs: Rust, Node, python3 3.12+, libwebkit2gtk-4.1-dev, libgtk-3-dev, build-essential, pkg-config, dpkg-deb.
 set -euo pipefail
 
-# Build real Ubuntu 24.04 x64 .deb package for OpenSolid Desktop v1.2.0 (Tauri v2)
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="1.2.0~rc3"
-ARCH="amd64"
-PKG_NAME="opensolid-desktop_${VERSION}_${ARCH}"
-OUT_DIR="$ROOT_DIR/dist"
+PKG="opensolid-desktop"
+OUT="$ROOT_DIR/dist/${PKG}_${VERSION}_amd64.deb"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT_DIR" log -1 --format=%ct 2>/dev/null || echo 0)}"
 
-BIN="$ROOT_DIR/src-tauri/target/release/opensolid-desktop"
-if [ ! -f "$BIN" ]; then
-  echo "Release binary missing: $BIN. Run cargo build --release in src-tauri/ first." >&2
-  exit 1
-fi
+(cd "$ROOT_DIR/frontend" && npm ci --no-audit --no-fund && npm run build)
+(cd "$ROOT_DIR/src-tauri" && cargo build --release --locked --features custom-protocol)
+python3 -B "$ROOT_DIR/scripts/bundle_runtime.py"
 
-mkdir -p "$OUT_DIR"
-mkdir -p "$STAGE/DEBIAN"
-mkdir -p "$STAGE/usr/bin"
-mkdir -p "$STAGE/usr/share/applications"
-mkdir -p "$STAGE/usr/share/icons/hicolor/128x128/apps"
-mkdir -p "$STAGE/usr/share/opensolid/backend"
+LIB="$STAGE/usr/lib/$PKG"
+install -Dm755 "$ROOT_DIR/src-tauri/target/release/opensolid-desktop" "$STAGE/usr/bin/opensolid-desktop"
+install -Dm644 "$ROOT_DIR/src-tauri/icons/128x128.png" "$STAGE/usr/share/icons/hicolor/128x128/apps/opensolid.png"
+mkdir -p "$LIB" "$STAGE/usr/share/applications" "$STAGE/usr/share/doc/$PKG" "$STAGE/DEBIAN" "$ROOT_DIR/dist"
+cp -a "$ROOT_DIR/build/runtime" "$LIB/runtime"
+ln -s "../../../lib/$PKG/runtime/licenses" "$STAGE/usr/share/doc/$PKG/licenses"
 
-cp "$BIN" "$STAGE/usr/bin/opensolid-desktop"
-chmod 755 "$STAGE/usr/bin/opensolid-desktop"
+for tool in backup:backup restore-verify:verify; do
+  cat > "$STAGE/usr/bin/opensolid-${tool%:*}" <<SH
+#!/bin/sh
+# Copies of the local database of OpenSolid, see docs/OPERATIONS.md
+: "\${OPENSOLID_DATA_DIR:=\${XDG_DATA_HOME:-\$HOME/.local/share}/opensolid}"
+: "\${BACKUP_DIR:=\$OPENSOLID_DATA_DIR/backups}"
+export OPENSOLID_DATA_DIR BACKUP_DIR
+exec /usr/lib/$PKG/runtime/python/bin/python3 -I -B /usr/lib/$PKG/runtime/ops/backup_tool.py ${tool#*:} "\$@"
+SH
+  chmod 755 "$STAGE/usr/bin/opensolid-${tool%:*}"
+done
 
-cp "$ROOT_DIR/src-tauri/icons/128x128.png" "$STAGE/usr/share/icons/hicolor/128x128/apps/opensolid.png"
-cp -r "$ROOT_DIR/backend/app" "$ROOT_DIR/backend/alembic" "$ROOT_DIR/backend/alembic.ini" "$ROOT_DIR/backend/pyproject.toml" "$STAGE/usr/share/opensolid/backend/"
-find "$STAGE/usr/share/opensolid/backend" -name "__pycache__" -type d -exec rm -rf {} +
-find "$STAGE/usr/share/opensolid/backend" -name "*.pyc" -type f -delete
-
-cat > "$STAGE/usr/share/applications/opensolid.desktop" <<'EOF'
+cat > "$STAGE/usr/share/applications/opensolid.desktop" <<'DESKTOP'
 [Desktop Entry]
 Name=OpenSolid
-Comment=Parametric 3D CAD & Assembly Platform (NURAS LABS, Wave 5)
+Comment=Parametric 3D CAD and assemblies (NURAS LABS)
 Exec=/usr/bin/opensolid-desktop
 Icon=opensolid
 Terminal=false
 Type=Application
 Categories=Graphics;Engineering;3DGraphics;
-EOF
+DESKTOP
 
-cat > "$STAGE/DEBIAN/control" <<EOF
-Package: opensolid-desktop
-Version: ${VERSION}
+# libgl1 and the X libraries are what VTK inside the CAD kernel loads
+cat > "$STAGE/DEBIAN/control" <<CONTROL
+Package: $PKG
+Version: $VERSION
 Section: graphics
 Priority: optional
-Architecture: ${ARCH}
+Architecture: amd64
 Maintainer: NURAS LABS <release@nuraslabs.kz>
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64, libayatana-appindicator3-1, librsvg2-2
-Description: OpenSolid v${VERSION} Parametric 3D CAD & Assembly Desktop (Tauri v2)
- Local-first parametric CAD desktop shell embedding offline frontend assets,
- atomic WAL-journaled local outbox storage, and OpenCASCADE backend integration.
-EOF
+Installed-Size: $(du -sk "$STAGE/usr" | cut -f1)
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64, libgl1, libx11-6, libxext6, libxrender1
+Description: OpenSolid $VERSION, parametric CAD with its own local server
+ The package carries Python, the CAD kernel and every library the server needs.
+ Data is kept in the home folder of the user and survives removal of the package.
+CONTROL
 
-dpkg-deb --build --root-owner-group "$STAGE" "$OUT_DIR/${PKG_NAME}.deb"
-ls -lh "$OUT_DIR/${PKG_NAME}.deb"
-dpkg-deb -I "$OUT_DIR/${PKG_NAME}.deb" | head -n 15
+chmod -R u=rwX,go=rX "$STAGE"
+dpkg-deb --build --root-owner-group -Zxz "$STAGE" "$OUT"
+ls -l "$OUT"

@@ -6,13 +6,13 @@
   "build": {
     "beforeDevCommand": "npm --prefix ../frontend run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm --prefix ../frontend run build",
     "frontendDist": "../frontend/dist"
   },
   "app": {
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "OpenSolid v1.2 — NURAS LABS",
         "width": 1440,
         "height": 900,
@@ -22,12 +22,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "msi", "dmg"],
+    "targets": ["msi"],
+    "useLocalToolsDir": true,
+    "resources": { "../build/runtime/": "runtime/" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

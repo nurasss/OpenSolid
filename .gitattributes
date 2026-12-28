@@ -1,0 +1,2 @@
+# cmd.exe misreads labels and blocks in files with bare line feeds
+*.cmd text eol=crlf

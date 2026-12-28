@@ -1,266 +1,245 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! The window of OpenSolid and the life of its server.
+//!
+//! The server is part of the package (runtime/python + runtime/backend). The shell starts its own copy, learns the
+//! port from the copy itself and therefore never mistakes another program for it.
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use opensolid_local_store::{
-    atomic_write_verified, commit_local_transaction, recover_incomplete_transactions, OutboxEntry,
-};
 use serde_json::{json, Value};
+use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
 use tauri::{Manager, RunEvent};
 
-struct SidecarState {
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The first start after installation reads hundreds of megabytes, under an antivirus it takes long
+const START_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Default)]
+struct Server {
     child: Mutex<Option<Child>>,
-    api_url: String,
-    started_by_shell: Mutex<bool>,
+    closing: AtomicBool,
 }
 
-fn validate_doc_id(doc_id: &str) -> Result<(), String> {
-    if doc_id.is_empty() || doc_id.len() > 128 {
-        return Err("Invalid doc_id length".to_string());
+/// The bundled runtime: beside the program on Windows, in ../lib/opensolid-desktop on Linux
+fn runtime_dir() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("OPENSOLID_RUNTIME_DIR") {
+        return Some(PathBuf::from(explicit));
     }
-    if !doc_id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err("doc_id must contain only ASCII letters, digits, '_' or '-'".to_string());
-    }
-    Ok(())
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.join("runtime"), dir.join("../lib/opensolid-desktop/runtime")]
+        .into_iter()
+        .find(|c| c.join("backend/run_desktop.py").is_file())
 }
 
-fn probe_backend_health(host_port: &str, timeout_ms: u64) -> Result<Value, String> {
-    let addr: SocketAddr = host_port
-        .parse()
-        .map_err(|e| format!("Invalid host:port '{host_port}': {e}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
-        .map_err(|e| format!("Backend unreachable at {host_port}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
-    let req = format!("GET /healthz HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("Failed writing health request: {e}"))?;
-    let mut buf = String::new();
-    stream
-        .read_to_string(&mut buf)
-        .map_err(|e| format!("Failed reading health response: {e}"))?;
-    let (head, body) = buf
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "Malformed HTTP response from backend".to_string())?;
-    let status_ok = head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200");
-    if !status_ok {
-        return Err(format!(
-            "Backend health check failed: {}",
-            head.lines().next().unwrap_or("")
-        ));
+fn python_of(runtime: &Path) -> PathBuf {
+    if cfg!(windows) {
+        runtime.join("python/python.exe")
+    } else {
+        runtime.join("python/bin/python3")
     }
-    serde_json::from_str(body.trim())
-        .map_err(|e| format!("Invalid JSON from /healthz: {e}"))
 }
 
-fn find_repo_backend() -> Option<(PathBuf, PathBuf)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(explicit) = std::env::var("OPENSOLID_BACKEND_DIR") {
-        candidates.push(PathBuf::from(explicit));
-    }
+fn new_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    format!("{:016x}", hasher.finish())
+}
+
+fn health(port: u16) -> Result<Value, String> {
+    let fail = |e: std::io::Error| format!("The server does not answer: {e}");
+    let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(5)).map_err(fail)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(fail)?;
+    write!(stream, "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").map_err(fail)?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).map_err(fail)?;
+    let body = answer.split_once("\r\n\r\n").ok_or("Malformed answer of the server")?.1;
+    serde_json::from_str(body.trim()).map_err(|e| format!("Malformed answer of the server: {e}"))
+}
+
+/// Start a server and wait until it says which port it has
+fn start(port: u16, token: &str) -> Result<(Child, u16), String> {
+    let runtime = runtime_dir().ok_or("The server is missing from this installation. Install OpenSolid again.")?;
+    let mut command = Command::new(python_of(&runtime));
+    command
+        .args(["-I", "-B"])
+        .arg(runtime.join("backend/run_desktop.py"))
+        .args(["--watch-stdin", "--port", &port.to_string()]);
+    // Data of an installation before 1.2, which wrote beside the program
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("backend"));
-            candidates.push(dir.join("../Resources/backend"));
-            // Typical cargo build path: <repo>/src-tauri/target/release/opensolid-desktop
-            if let Some(repo) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-                candidates.push(repo.join("backend"));
-            }
+        if let Some(prefix) = exe.parent().and_then(Path::parent) {
+            command.arg("--legacy-data").arg(prefix.join("share/opensolid/data"));
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("backend"));
-        candidates.push(cwd.join("../backend"));
+    command
+        .env("OPENSOLID_INSTANCE", token)
+        .env_remove("DATABASE_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    candidates.push(PathBuf::from("/usr/share/opensolid/backend"));
-
-    for backend_dir in candidates {
-        if !backend_dir.join("app").join("main.py").is_file() {
-            continue;
+    let mut child = command.spawn().map_err(|e| format!("The server cannot be started: {e}"))?;
+    let stdout = child.stdout.take().ok_or("No output of the server")?;
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Read to the end, so that the pipe never fills
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = send.send(line);
         }
-        let repo_root = backend_dir.parent().unwrap_or(&backend_dir);
-        let venv_py_unix = repo_root.join(".venv").join("bin").join("python");
-        let venv_py_win = repo_root.join(".venv").join("Scripts").join("python.exe");
-        let python = if venv_py_unix.is_file() {
-            venv_py_unix
-        } else if venv_py_win.is_file() {
-            venv_py_win
-        } else {
-            PathBuf::from("python3")
+    });
+    let deadline = Instant::now() + START_TIMEOUT;
+    let outcome = loop {
+        let Ok(line) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+            break Err("The server did not start. See the logs in the data folder.".to_string());
         };
-        return Some((backend_dir, python));
-    }
-    None
-}
-
-fn maybe_spawn_sidecar(state: &SidecarState) {
-    if std::env::var("OPENSOLID_NO_SIDECAR").as_deref() == Ok("1") {
-        return;
-    }
-    if probe_backend_health("127.0.0.1:8000", 300).is_ok() {
-        return;
-    }
-    let Some((backend_dir, python_bin)) = find_repo_backend() else {
-        eprintln!("[opensolid-desktop] Local backend directory not found; skipping sidecar spawn.");
-        return;
+        let Some((word, payload)) = line.split_once(' ') else { continue };
+        let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+        match word {
+            "OPENSOLID_READY" => break Ok(payload["port"].as_u64().unwrap_or(0) as u16),
+            "OPENSOLID_FAILED" => break Err(payload["error"].as_str().unwrap_or("The server failed").to_string()),
+            _ => {}
+        }
     };
-    let mut cmd = Command::new(&python_bin);
-    cmd.current_dir(&backend_dir)
-        .args([
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "8000",
-        ])
-        .env("OPENSOLID_LOCAL_MODE", "true")
-        .env("OPENSOLID_AUTO_SEED", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    match cmd.spawn() {
-        Ok(child) => {
-            if let Ok(mut slot) = state.child.lock() {
-                *slot = Some(child);
-            }
-            if let Ok(mut flag) = state.started_by_shell.lock() {
-                *flag = true;
-            }
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while Instant::now() < deadline {
-                if probe_backend_health("127.0.0.1:8000", 250).is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
+    let verified = outcome.and_then(|port| {
+        let answer = health(port)?;
+        if answer["instance"] != token || answer["version"] != VERSION {
+            return Err(format!("Another server or version answers on port {port}."));
         }
+        Ok(port)
+    });
+    match verified {
+        Ok(port) => Ok((child, port)),
         Err(e) => {
-            eprintln!("[opensolid-desktop] Failed to start FastAPI sidecar: {e}");
-        }
-    }
-}
-
-fn stop_sidecar(state: &SidecarState) {
-    if let Ok(mut slot) = state.child.lock() {
-        if let Some(mut child) = slot.take() {
             let _ = child.kill();
             let _ = child.wait();
+            Err(e)
         }
     }
 }
 
-#[tauri::command]
-fn atomic_save(target_path: String, contents: String) -> Result<String, String> {
-    let path = Path::new(&target_path);
-    if !path.is_absolute() {
-        return Err("target_path must be an absolute path".to_string());
+/// A server that dies is started again on the same port, a few times at most
+fn supervise(server: Arc<Server>, port: u16, token: String) {
+    std::thread::spawn(move || {
+        let mut restarts: Vec<Instant> = Vec::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if server.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut slot = server.child.lock().expect("server lock");
+            let alive = slot.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+            if alive {
+                continue;
+            }
+            restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
+            if restarts.len() >= 3 {
+                return;
+            }
+            restarts.push(Instant::now());
+            // The window keeps the port it was given; a server that cannot have it back is not used
+            match start(port, &token) {
+                Ok((child, got)) if got == port => *slot = Some(child),
+                Ok((mut child, _)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Err(e) => eprintln!("[opensolid] {e}"),
+            }
+        }
+    });
+}
+
+fn stop(server: &Server) {
+    server.closing.store(true, Ordering::SeqCst);
+    let child = server.child.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(mut child) = child {
+        drop(child.stdin.take()); // the server ends by itself and closes its database
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    atomic_write_verified(path, contents.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(target_path)
 }
 
-#[tauri::command]
-fn commit_local_tx(
-    workspace_dir: String,
-    doc_id: String,
-    snapshot_json: String,
-    operation_key: String,
-    base_rev: u32,
-    semantic_fingerprint: String,
-    payload_json: String,
-) -> Result<String, String> {
-    validate_doc_id(&doc_id)?;
-    let entry = OutboxEntry {
-        operation_key,
-        base_rev,
-        semantic_fingerprint,
-        payload_json,
-    };
-    commit_local_transaction(Path::new(&workspace_dir), &doc_id, &snapshot_json, &entry)
-        .map_err(|e| e.to_string())?;
-    Ok(format!("committed:{doc_id}"))
-}
-
-#[tauri::command]
-fn recover_local_tx(workspace_dir: String) -> Result<bool, String> {
-    recover_incomplete_transactions(Path::new(&workspace_dir)).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn backend_health(host_port: Option<String>) -> Result<Value, String> {
-    let target = host_port.unwrap_or_else(|| "127.0.0.1:8000".to_string());
-    probe_backend_health(&target, 1500)
-}
-
-#[tauri::command]
-fn app_info(state: tauri::State<'_, SidecarState>) -> Value {
-    let started_by_shell = state.started_by_shell.lock().map(|g| *g).unwrap_or(false);
-    json!({
-        "name": "OpenSolid",
-        "version": env!("CARGO_PKG_VERSION"),
-        "shell": "tauri-v2",
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "apiUrl": state.api_url,
-        "sidecarStartedByShell": started_by_shell,
-    })
+/// A free name in the download folder
+fn download_target(folder: &Path, name: &str) -> PathBuf {
+    let plain = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let (stem, extension) = plain.rsplit_once('.').map_or((plain, String::new()), |(s, e)| (s, format!(".{e}")));
+    let mut target = folder.join(plain);
+    let mut n = 1;
+    while target.exists() {
+        target = folder.join(format!("{stem} ({n}){extension}"));
+        n += 1;
+    }
+    target
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--version" || a == "--self-check") {
+    if std::env::args().any(|a| a == "--version" || a == "--self-check") {
+        let runtime = runtime_dir();
         let info = json!({
             "name": "OpenSolid",
-            "version": env!("CARGO_PKG_VERSION"),
-            "shell": "tauri-v2",
+            "version": VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "localStoreReady": true,
-            "journalRecoveryReady": true,
-            "backendDetected": find_repo_backend().is_some(),
+            "runtimeFound": runtime.is_some_and(|r| python_of(&r).is_file()),
         });
-        println!("{}", serde_json::to_string_pretty(&info).unwrap());
+        println!("{info}");
         return;
     }
 
-    let sidecar = SidecarState {
-        child: Mutex::new(None),
-        api_url: "http://127.0.0.1:8000".to_string(),
-        started_by_shell: Mutex::new(false),
-    };
-
+    let server = Arc::new(Server::default());
+    let at_exit = server.clone();
     let app = tauri::Builder::default()
-        .manage(sidecar)
-        .setup(|app| {
-            let state = app.state::<SidecarState>();
-            maybe_spawn_sidecar(&state);
+        .setup(move |app| {
+            let token = new_token();
+            let script = match start(0, &token) {
+                Ok((child, port)) => {
+                    *server.child.lock().expect("server lock") = Some(child);
+                    supervise(server.clone(), port, token);
+                    format!("window.__OPENSOLID_API__ = 'http://127.0.0.1:{port}';")
+                }
+                Err(e) => format!(
+                    "addEventListener('DOMContentLoaded', () => {{ document.body.replaceChildren(Object.assign(\
+                     document.createElement('pre'), {{ textContent: {}, style: 'white-space:pre-wrap;padding:24px' }})); }});",
+                    json!(format!("OpenSolid {VERSION}\n\n{e}"))
+                ),
+            };
+            let config = app.config().app.windows.first().expect("a window in tauri.conf.json").clone();
+            let folder = std::env::var_os("OPENSOLID_DOWNLOAD_DIR")
+                .map(PathBuf::from)
+                .or_else(|| app.path().download_dir().ok());
+            WebviewWindowBuilder::from_config(app, &config)?
+                .initialization_script(&script)
+                .on_download(move |_, event| {
+                    if let (DownloadEvent::Requested { destination, .. }, Some(folder)) = (event, folder.as_ref()) {
+                        let name = destination.file_name().and_then(|n| n.to_str()).unwrap_or("download").to_string();
+                        *destination = download_target(folder, &name);
+                    }
+                    true
+                })
+                .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            atomic_save,
-            commit_local_tx,
-            recover_local_tx,
-            backend_health,
-            app_info
-        ])
         .build(tauri::generate_context!())
-        .expect("error while building OpenSolid Tauri v2 application");
+        .expect("error while building the OpenSolid application");
 
-    app.run(|app_handle, event| {
-        if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
-            let state = app_handle.state::<SidecarState>();
-            stop_sidecar(&state);
+    app.run(move |_, event| {
+        if matches!(event, RunEvent::Exit) {
+            stop(&at_exit);
         }
     });
 }
