@@ -1281,10 +1281,12 @@ def api_confirm_contour(
     if (face_ref := payload.get("faceRef")) is not None:
         tref = _selected_face(principal, art, rev_row, rep, face_ref)
     else:
-        top = next((f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99), None)
-        if top is None:
+        up = [f for f in rep.body.face_summaries if f.is_planar and f.normal[2] > 0.99]
+        if len(up) > 1:  # choosing one of them would be choosing for the person
+            raise ProblemError(422, "FACE_NOT_SELECTED", "No face is selected", f"{len(up)} planar faces look up, so none of them is taken by default.", "Select a face and send its faceRef.", trace_id=principal.trace_id)
+        if not up:
             raise ProblemError(422, "NO_PLANAR_FACE", "No planar top face found", "Select a planar face explicitly.", "Specify faceRef.", trace_id=principal.trace_id)
-        tref = top.topo_ref
+        tref = up[0].topo_ref
 
     try:
         loops = extract_face_loops(rep.body, tref)

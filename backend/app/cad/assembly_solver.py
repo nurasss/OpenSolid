@@ -191,20 +191,23 @@ def _mate_residuals(
     # 0 when the directions agree the way round the part started; 2 when it has been turned over
     along = float(np.dot(na, nb))
     align = 1.0 - (side * along if side else abs(along))
+    # Planes: the difference of the directions grows with the angle itself, not with its square, so the tolerance
+    # bounds the tilt (SLD-MATE-PRECISION). The side of a plane mate is always decided.
+    off = [float(v) * 10.0 for v in na - (side or math.copysign(1.0, along)) * nb]
 
     if mate.kind == "coincident_plane":
         # Normals aligned the chosen way and coplanar
         dist = float(np.dot(pb - pa, na))
-        return [dist, align * 10.0]
+        return [dist, *off]
 
     if mate.kind == "offset_plane":
         offset = float(mate.parameters.get("offsetMm", 0.0))
         # Allow offset signed along na
         dist = float(np.dot(pb - pa, na)) - offset
-        return [dist, align * 10.0]
+        return [dist, *off]
 
     if mate.kind == "parallel_plane":
-        return [align * 10.0]
+        return off
 
     if mate.kind == "coaxial":
         # Axes parallel (cross product == 0) and point pb lies on line (pa, na)

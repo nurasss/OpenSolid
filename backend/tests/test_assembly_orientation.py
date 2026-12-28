@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 
 import pytest
 
@@ -75,3 +76,17 @@ def test_dof_is_not_shown_where_it_cannot_be_counted_per_part() -> None:
     assert solve_assembly(occs, chain, {}).dof_per_occurrence == {"A": 0}
     limit = Mate("l", "limit_translation", "A", FLOOR, "B", END, {"minMm": 0.0, "maxMm": 5.0})
     assert _solve([limit], RigidTransform(0, 0, 50)).dof_per_occurrence == {"A": 0}
+
+
+# ---------------- Precision of the angle (SLD-MATE-PRECISION) ----------------
+@pytest.mark.parametrize("kind", ["coincident_plane", "offset_plane", "parallel_plane"])
+def test_a_solved_plane_is_not_tilted_beyond_the_model_tolerance(kind: str) -> None:
+    rng = random.Random(7)
+    worst = 0.0
+    for _ in range(40):
+        start = [rng.uniform(-80, 80) for _ in range(3)] + [rng.uniform(-1.4, 1.4) for _ in range(3)]
+        r = _solve(_mates(kind), RigidTransform(*start))
+        assert r.status == "SOLVED", r.message
+        normal = r.transforms["B"].to_matrix()[:3, :3] @ END["normal"]
+        worst = max(worst, math.hypot(normal[0], normal[1]))
+    assert worst < 1e-4  # 0.01 mm on 100 mm
