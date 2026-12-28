@@ -370,8 +370,8 @@ def test_two_writes_after_restore(case: Case, state: str) -> None:
     try:
         with engine.begin() as conn:
             given = [conn.execute(text(
-                "INSERT INTO external_id_mappings (org_id, external_app, external_id, internal_artifact_id)"
-                f" VALUES ('org_local', 'app', 'e{i}', 'part_plate_01') RETURNING id")).scalar_one() for i in range(2)]
+                "INSERT INTO external_id_mappings (org_id, external_app, external_id, internal_artifact_id, created_at)"
+                f" VALUES ('org_local', 'app', 'e{i}', 'part_plate_01', now()) RETURNING id")).scalar_one() for i in range(2)]
     finally:
         engine.dispose()
     assert given == numbers
