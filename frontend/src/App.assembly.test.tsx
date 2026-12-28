@@ -78,7 +78,7 @@ beforeEach(async () => {
     else if (path.endsWith('/solve')) {
       answer = {
         solve: {
-          status: 'CONFLICT', conflictingMateIds: ['old'], dofPerOccurrence: { o1: 0 }, message: 'm',
+          status: 'CONFLICT', conflictingMateIds: ['old'], dofPerOccurrence: { o1: 0 }, message: 'Mutually exclusive mates detected',
           transforms: { o1: occ('o1').transform, o2: occ('o2').transform },
         },
         clashes: { hasClash: false, clashes: [] },
@@ -137,6 +137,8 @@ it('takes faces from the model or from the list, never typed, and refuses a face
 it('shows which mates conflict and offers no positions then', async () => {
   await click('[data-testid="asm-solve"]');
   expect($('[data-testid="conflict-ids"]').textContent).toBe('old');
+  // The server words its message in English only; the screen says the same in the language of the reader
+  expect($('[data-testid="solve-result"]').textContent).not.toContain('Mutually exclusive');
   expect(host.querySelector('[data-testid="apply-positions"]')).toBeNull();
   expect([...host.querySelectorAll('[data-testid="solve-dof"]')].map((e) => e.textContent)).toEqual(['0', '—']);
   expect(saves()).toHaveLength(0);

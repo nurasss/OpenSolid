@@ -122,7 +122,8 @@ function Workspace({ session }: { session: Session | null }) {
 
   const [offline, setOffline] = useState<boolean>(loadOffline);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => changeOutbox((all) => all).entries);
-  const [saveLabel, setSaveLabel] = useState<string>('');
+  // Which label, not its text: the text follows the language chosen now
+  const [saveLabel, setSaveLabel] = useState<'labelSaved' | 'labelAutosaved'>('labelAutosaved');
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
 
   const dict = DICTS[locale];
@@ -161,7 +162,7 @@ function Workspace({ session }: { session: Session | null }) {
       if (part) {
         try {
           localStorage.setItem(`opensolid_autosave_${auth.orgId}_${auth.userId}_${part.artifactId}`, JSON.stringify(part.snapshot));
-          setSaveLabel(dict.labelAutosaved);
+          setSaveLabel('labelAutosaved');
         } catch {
           // ignore
         }
@@ -301,7 +302,7 @@ function Workspace({ session }: { session: Session | null }) {
           if (outdated()) return;
           setAuditLogs(logs);
         }
-        setSaveLabel(dict.labelSaved);
+        setSaveLabel('labelSaved');
       } catch (err) {
         if (!outdated()) handleProblem(err);
       }
@@ -1392,7 +1393,7 @@ function Workspace({ session }: { session: Session | null }) {
 
       {/* Bottom Status Bar */}
       <footer className="os-statusbar">
-        <span><strong>{dict.labelSaveState}:</strong> {saveLabel || dict.labelAutosaved}</span>
+        <span><strong>{dict.labelSaveState}:</strong> {dict[saveLabel]}</span>
         <span>
           <strong>{dict.labelUnits}:</strong>{' '}
           <select

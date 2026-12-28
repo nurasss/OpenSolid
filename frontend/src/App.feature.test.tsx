@@ -64,3 +64,15 @@ it('shows the size of the selected operation and drops unfinished input', async 
   await click('p2');
   expect(field().value).toBe('55');
 });
+
+it('keeps the save status in the chosen language', async () => {
+  await click('Сохранить');
+  const status = () => [...host.querySelectorAll('strong')].find((n) => /^(Запись|Save):/.test(n.textContent!))!.parentElement!.textContent!;
+  const language = host.querySelector<HTMLSelectElement>('[aria-label="Language"]')!;
+  await act(async () => {
+    language.value = 'en';
+    language.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(status()).toContain('Save:');
+  expect(status()).not.toContain('Сохранено');
+});

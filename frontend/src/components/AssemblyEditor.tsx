@@ -492,7 +492,7 @@ export function AssemblyEditor(props: Props) {
                 <div data-testid="solve-result" data-status={shown.solve.status}>
                   <p><strong>{t.status[shown.solve.status]}</strong></p>
                   {shown.solve.status === 'CONFLICT' && (
-                    <p role="alert">{t.conflicting}: <span className="os-mono" data-testid="conflict-ids">{conflicting.join(', ')}</span>. {t.conflictKept} <br />{shown.solve.message}</p>
+                    <p role="alert">{t.conflicting}: <span className="os-mono" data-testid="conflict-ids">{conflicting.join(', ')}</span>. {t.conflictKept}</p>
                   )}
                   <table className="os-table" aria-label={t.positions}>
                     <thead>
