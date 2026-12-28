@@ -603,6 +603,8 @@ def _solve_mate_subset(
     if turned:
         attempt(search.aligned(mates))
         attempt(search.aligned(mates[::-1]))
+    if not found and not quick and len(moving) > 1:
+        attempt(_part_by_part(search))
     if not found and not quick:
         for turn in _RESTART_TURNS:
             attempt(search.from_turns({oid: _turn(np.array(turn, dtype=float)) for oid in moving}))
@@ -622,6 +624,34 @@ def _solve_mate_subset(
         return _as_transforms(search, nearest_miss[1]), nearest_miss[0]
     _, x, worst = min(found, key=lambda item: item[0])
     return _as_transforms(search, x), worst
+
+
+def _part_by_part(search: _Search) -> np.ndarray:
+    """A start for a chain: place one part against those already placed, then the next.
+
+    Where mated points lie metres from each other, a small turn of one part moves the next by metres, and the joint
+    search follows that curve too slowly to arrive.
+    """
+    placed = dict(search.base_tfs)
+    waiting = list(search.moving)
+    done = set(search.fixed)
+    while waiting:
+        groups = {o: [m for m in search.mates if o in (m.occ_a, m.occ_b) and {m.occ_a, m.occ_b} - {o} <= done]
+                  for o in waiting}
+        oid = max(waiting, key=lambda o: len(groups[o]))
+        if not groups[oid]:
+            break
+        placed, _ = _solve_mate_subset(
+            groups[oid], search.occ_map, search.bodies, [oid], placed, search.sides)
+        waiting.remove(oid)
+        done.add(oid)
+
+    x = np.zeros(6 * len(search.moving))
+    for i, oid in enumerate(search.moving):
+        matrix = placed[oid].to_matrix()
+        x[i * 6 : i * 6 + 3] = matrix[:3, :3] @ search.pivot[oid] + matrix[:3, 3] - search.place[oid]
+        x[i * 6 + 3 : i * 6 + 6] = _turn_vector(matrix[:3, :3] @ search.rotation[oid].T)
+    return x
 
 
 def _as_transforms(search: _Search, x: np.ndarray) -> dict[str, RigidTransform]:

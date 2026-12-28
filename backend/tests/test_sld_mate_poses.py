@@ -81,3 +81,34 @@ def test_angles_of_an_answer_give_back_the_same_turn_also_at_the_poles() -> None
         matrix = RigidTransform(rx=0.7, ry=ry, rz=-2.1).to_matrix()[:3, :3]
         back = RigidTransform.from_matrix(matrix, np.zeros(3)).to_matrix()[:3, :3]
         assert np.allclose(back, matrix, atol=1e-8), ry
+
+
+def test_a_chain_with_mated_points_kilometres_apart_is_not_a_conflict() -> None:
+    # Found by the random sets of session B: a small turn of B moves C by metres
+    poses = {
+        "A": RigidTransform(*[2133.344975, -3076.847012, -4079.05873, -2.814653, -0.326333, -0.919473]),
+        "B": RigidTransform(*[1908.834721, 2245.366646, -2050.817746, -0.81866, 0.698979, 0.485572]),
+        "C": RigidTransform(*[-2509.991619, -2994.144867, 2670.040928, 3.020304, -0.340734, -0.043358]),
+    }
+    occurrences = [Occurrence(k, "p", 1, "a", grounded=k == "A", transform=v) for k, v in poses.items()]
+    mates = [
+        Mate("AB0", "distance", "A",
+             {"point": [-8733.621589, 1071.526959, -2990.409173], "normal": [0.188095, -0.963795, 0.188996]},
+             "B",
+             {"point": [-18.38112, 64.512812, -11.695784], "normal": [0.950328, -0.188189, 0.247914]}, {"distanceMm": 91.556992}),
+        Mate("AB1", "coaxial", "A",
+             {"point": [-8575.666462, 1181.987095, -3126.699868], "normal": [-0.704191, 0.682162, 0.196903]},
+             "B",
+             {"point": [127.319724, 73.48201, -36.147112], "normal": [-0.18457, 0.705971, 0.683768]}, {}),
+        Mate("BC0", "distance", "B",
+             {"point": [7767.530192, -1780.077491, -6940.352541], "normal": [0.85128, -0.377169, -0.364783]},
+             "C",
+             {"point": [-30.122215, -49.167938, -85.431196], "normal": [-0.676612, -0.427206, 0.599742]}, {"distanceMm": 0.0}),
+        Mate("BC1", "parallel_plane", "B",
+             {"point": [7797.333116, -1760.86664, -6908.816216], "normal": [-0.386498, 0.446738, 0.806874]},
+             "C",
+             {"point": [-74.100445, -23.669861, -28.847728], "normal": [-0.039234, -0.966397, 0.254041]}, {}),
+    ]
+    result = solve_assembly(occurrences, mates, {})
+    assert result.status == "SOLVED", result.max_residual
+    assert result.max_residual <= MATE_TOL
