@@ -1,3 +1,6 @@
+//! NOT USED BY THE APPLICATION (SLD-DESK-JOURNAL): the interface keeps unsent edits in the storage of the webview
+//! and the server writes SQLite transactions. Kept with its tests until it is connected or removed.
+//!
 //! Atomic local persistence & SYNC-11 outbox transaction journal for OpenSolid Desktop.
 //!
 //! Guarantees all-or-nothing durability for `(document, outbox)` commits (LOC-01..04):
