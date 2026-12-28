@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { changeOutbox, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './outbox';
-import { copyQueue, queueCopied, restoreQueue, type CopyStore } from './queueMirror';
+import { copyQueue, diskTakes, queueCopied, restoreQueue, type CopyStore } from './queueMirror';
 import type { OutboxEntry } from './types';
 
 const who = { orgId: 'o', userId: 'u' };
@@ -14,6 +14,7 @@ function copy(): CopyStore & { kept: OutboxEntry[] } {
     write: async (entries: OutboxEntry[]) => {
       store.kept = entries;
     },
+    probe: async () => {},
   };
   return store;
 }
@@ -43,8 +44,29 @@ describe('copy of the queue (LOC-02)', () => {
   });
 
   it('does not stop the start when the copy cannot be read', async () => {
-    await restoreQueue({ read: () => Promise.reject(new Error('no')), write: async () => {} });
+    await restoreQueue({ ...copy(), read: () => Promise.reject(new Error('no')) });
     await restoreQueue(null);
     expect(loadOutbox()).toEqual([]);
+  });
+});
+
+describe('a copy the disk did not take (SLD-DISK-FULL)', () => {
+  const full = () => Promise.reject(null); // what an aborted transaction gives on a full disk
+
+  it('is not reported as saved, and the next good write is', async () => {
+    copyQueue([], { ...copy(), write: full });
+    expect(await queueCopied()).toBe(false);
+    expect(await diskTakes('draft', { ...copy(), probe: full })).toBe(false);
+    copyQueue([], copy());
+    expect(await queueCopied()).toBe(true);
+  });
+
+  it('is not reported as saved when the storage does not answer', async () => {
+    vi.useFakeTimers();
+    copyQueue([], { ...copy(), write: () => new Promise<void>(() => {}) });
+    const answer = queueCopied();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await answer).toBe(false);
+    vi.useRealTimers();
   });
 });

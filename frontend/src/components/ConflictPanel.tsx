@@ -14,6 +14,8 @@ interface ConflictPanelProps {
   conflicts: ConflictItem[];
   /** Preserved edits of the signed-in user that have no open conflict on the server */
   entries: OutboxEntry[];
+  /** false: the queue is not confirmed on disk, so no entry may be called saved */
+  stored: boolean;
   onMerge: (conflict: ConflictItem, merged: Snapshot) => Promise<void>;
   onSaveCopy: (conflict: ConflictItem) => Promise<void>;
   onRefresh: (conflict: ConflictItem) => Promise<void>;
@@ -168,7 +170,7 @@ function ConflictReview({ conflict: c, dict, locale, projects, onMerge, onSaveCo
   );
 }
 
-function PreservedEdit({ entry: e, dict, locale, projects, onCompare, onResend, onDiscard }: ConflictPanelProps & { entry: OutboxEntry }) {
+function PreservedEdit({ entry: e, dict, locale, projects, stored, onCompare, onResend, onDiscard }: ConflictPanelProps & { entry: OutboxEntry }) {
   const t = dict.conflict;
   const [confirming, setConfirming] = useState(false);
   const [busy, run] = useBusy();
@@ -176,7 +178,7 @@ function PreservedEdit({ entry: e, dict, locale, projects, onCompare, onResend, 
   const paused = e.status === 'paused_auth';
   return (
     <div className="os-conflict" data-testid="preserved-edit">
-      <strong>{waiting ? t.waiting : t.preserved}</strong>
+      <strong>{waiting ? t.waiting : stored ? t.preserved : t.notStored}</strong>
       <div className="os-conflict-note">
         <span className="os-mono">{e.artifactId || '—'}</span> · {projects.find((p) => p.projectId === e.projectId)?.name ?? e.projectId}
         <br />

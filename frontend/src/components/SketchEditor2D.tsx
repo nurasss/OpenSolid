@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { loadDraft, saveDraft } from '../lib/drafts';
+import { diskTakes } from '../lib/queueMirror';
 import { AlertTriangle, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { api, type ApiAuth } from '../lib/api';
 import type { Dict, Locale } from '../i18n';
@@ -114,7 +115,14 @@ export function SketchEditor2D({
   const [doc, setDoc] = useState<SketchDoc>(start.doc);
   const [unstored, setUnstored] = useState(false);
   useEffect(() => {
-    if (doc !== start.doc) setUnstored(!saveDraft(auth, 'sketch', draftKey, { base: start.base, doc }));
+    if (doc === start.doc) return;
+    let outdated = false;
+    const draft = { base: start.base, doc };
+    if (!saveDraft(auth, 'sketch', draftKey, draft)) setUnstored(true);
+    else void diskTakes(draft).then((taken) => outdated || setUnstored(!taken));
+    return () => {
+      outdated = true;
+    };
   }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
   const [status, setStatus] = useState<string>('READY');
   const [dof, setDof] = useState<number>(0);

@@ -31,6 +31,7 @@ import { loadDrafts, saveDraft } from './lib/drafts';
 import { explainNetwork, explainProblem } from './lib/serverText';
 import { changeOutbox, damagedRecords, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
+import { diskTakes, queueCopied } from './lib/queueMirror';
 import { can } from './lib/permissions';
 import { isWaiting } from './lib/retryPolicy';
 import { authFor, type Session } from './lib/session';
@@ -125,6 +126,10 @@ function Workspace({ session }: { session: Session | null }) {
   const [offline, setOffline] = useState<boolean>(loadOffline);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => changeOutbox((all) => all).entries);
   const [nowIso, setNowIso] = useState<string>(new Date().toISOString());
+  // Is the queue on disk? Nothing may say "saved" before the answer is yes (SLD-DISK-FULL)
+  const [storage, setStorage] = useState<'ok' | 'checking' | 'failed'>('ok');
+  const lastWrite = useRef<Promise<boolean> | null>(null);
+  const [draftRefused, setDraftRefused] = useState(false);
 
   const dict = DICTS[locale];
   const auth: ApiAuth = useMemo(() => authFor(session, chosenRole), [session, chosenRole]);
@@ -135,12 +140,31 @@ function Workspace({ session }: { session: Session | null }) {
     (change: (entries: OutboxEntry[]) => OutboxEntry[]) => {
       const { entries, saved } = changeOutbox(change);
       setOutbox(entries);
-      if (!saved && entries.length > 0) {
-        setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
-      }
+      const latest = queueCopied().then((copied) => saved && copied);
+      lastWrite.current = latest;
+      setStorage((was) => (was === 'failed' ? was : 'checking'));
+      void latest.then((stored) => {
+        if (lastWrite.current === latest) setStorage(stored || entries.length === 0 ? 'ok' : 'failed');
+      });
     },
-    [dict],
+    [],
   );
+
+  // What the window was opened with is confirmed too, and a full disk is asked again until it takes the queue
+  useEffect(() => {
+    editOutbox((all) => all);
+  }, [editOutbox]);
+  useEffect(() => {
+    if (storage !== 'failed') return;
+    const t = setInterval(() => editOutbox((all) => all), 5000);
+    return () => clearInterval(t);
+  }, [storage, editOutbox]);
+
+  /** A sentence that claims the edit is kept is shown only when it is true */
+  const claim = (safety: string) =>
+    storage === 'ok' || ![dict.retry.kept, dict.conflict.kept, dict.ui.safetyLocal].includes(safety)
+      ? safety
+      : storage === 'failed' ? dict.conflict.notStored : '…';
 
   useEffect(() => {
     try {
@@ -427,9 +451,12 @@ function Workspace({ session }: { session: Session | null }) {
     if (!next) dropDraft(asm.artifactId);
     else {
       const draft = { base: asmDrafts[asm.artifactId]?.base ?? asm, now: next };
-      if (!saveDraft(auth, 'asm', asm.artifactId, draft)) {
-        setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
-      }
+      const warn = () => setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
+      const kept = saveDraft(auth, 'asm', asm.artifactId, draft) ? diskTakes(draft) : Promise.resolve(false);
+      void kept.then((taken) => {
+        setDraftRefused(!taken);
+        if (!taken) warn();
+      });
       setAsmDrafts((all) => ({ ...all, [asm.artifactId]: draft }));
     }
   };
@@ -1178,11 +1205,17 @@ function Workspace({ session }: { session: Session | null }) {
 
         {/* Center: Viewport / Arbitrary Sketch / Empty State + Keyboard Command Bar */}
         <section className="os-viewport-pane" aria-label={dict.ui.workspace}>
+          {storage === 'failed' && (
+            <div className="os-error-banner" role="alert" data-testid="queue-not-stored">
+              {dict.conflict.notStored} {dict.conflict.notStoredNext}
+            </div>
+          )}
+
           {errorBanner && (
             <div className="os-error-banner" role="alert">
               <div>
                 <strong>{dict.errorCause}: {errorBanner.cause}</strong>
-                <div>{dict.errorSafety}: {errorBanner.safety}</div>
+                <div>{dict.errorSafety}: {claim(errorBanner.safety)}</div>
                 <div>{dict.errorNext}: {errorBanner.next}</div>
               </div>
               <button className="btn btn-sm" onClick={() => setErrorBanner(null)}>OK</button>
@@ -1351,6 +1384,7 @@ function Workspace({ session }: { session: Session | null }) {
               projects={projects}
               conflicts={openConflicts}
               entries={preservedEntries}
+              stored={storage === 'ok'}
               onMerge={(c, merged) => handleResolveConflict(c, 'manual_merge', merged)}
               onSaveCopy={(c) => handleResolveConflict(c, 'save_copy')}
               onRefresh={handleRefreshConflict}
@@ -1403,7 +1437,7 @@ function Workspace({ session }: { session: Session | null }) {
 
       {/* Bottom Status Bar */}
       <footer className="os-statusbar">
-        <span data-testid="save-state" data-unsent={unsent}><strong>{dict.labelSaveState}:</strong> {unsent ? dict.ui.notSent : dict.labelSaved}</span>
+        <span data-testid="save-state" data-unsent={unsent}><strong>{dict.labelSaveState}:</strong> {!unsent ? dict.labelSaved : storage === 'failed' || draftRefused ? dict.conflict.notStored : storage === 'checking' ? '…' : dict.ui.notSent}</span>
         <span>
           <strong>{dict.labelUnits}:</strong>{' '}
           <select
