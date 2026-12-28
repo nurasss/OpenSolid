@@ -1,5 +1,6 @@
 import { ApiProblemError, type ApiAuth } from './api';
 import { loadOutbox } from './outbox';
+import { queueBarrier } from './queueBarrier';
 import { afterFailure, isWaiting, nextToSend, untilNext, type Trigger } from './retryPolicy';
 import type { OutboxEntry } from './types';
 
@@ -31,7 +32,7 @@ export class OutboxSender {
   private lockWait = new AbortController();
   private readonly direct = new Map<string, (outcome: Outcome) => void>();
 
-  constructor(private readonly port: SenderPort) {}
+  constructor(private readonly port: SenderPort, private readonly barrier = queueBarrier()) {}
 
   start(): void {
     this.running = true;
@@ -92,12 +93,16 @@ export class OutboxSender {
     const owner = this.port.auth();
     if (!owner || !nextToSend(loadOutbox(), owner, Date.now(), trigger)) return;
     const sendAll = async () => {
+      // What the window that sent before has written may not be visible here yet (SLD-OUTBOX-TWICE)
+      await this.barrier.caughtUp();
       while (this.running) {
         const auth = this.port.auth();
         const entry = auth && nextToSend(loadOutbox(), auth, Date.now(), trigger);
         if (!auth || !entry) return;
         // One failure ends the round: the rest of the queue has to wait behind this edit
-        if ((await this.send(auth, entry)) === 'waiting') return;
+        const outcome = await this.send(auth, entry);
+        await this.barrier.publish();
+        if (outcome === 'waiting') return;
       }
     };
     // Web Locks need a secure context. Without them two windows may repeat a request at the same

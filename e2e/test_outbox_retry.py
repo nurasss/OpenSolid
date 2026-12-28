@@ -249,3 +249,58 @@ def test_two_windows_send_an_edit_once(stand: Stand) -> None:
     expect_queue(b, 0)
     assert sum(len(gate.sent) for gate in gates) == 2
     assert (stand.part()["h"], rebuilds(stand)) == (14, 1)
+
+
+# What Firefox does between its processes, made to happen every time and in any engine: the window that gets the
+# sending lock still reads the queue as it was before the previous holder wrote to it (SLD-OUTBOX-TWICE).
+LATE_STORAGE = """() => {
+  const get = Storage.prototype.getItem;
+  const request = navigator.locks.request.bind(navigator.locks);
+  navigator.locks.request = (name, options, work) => {
+    if (!name.startsWith('opensolid-outbox')) return request(name, options, work);
+    const old = {};
+    for (let i = 0; i < localStorage.length; i++) old[localStorage.key(i)] = get.call(localStorage, localStorage.key(i));
+    return request(name, options, (lock) => {
+      let looks = 0;
+      Storage.prototype.getItem = function (key) {
+        const late = key.startsWith('opensolid_') && looks < 6;
+        if (key === 'opensolid_outbox_stamp') looks++;
+        return late ? (old[key] ?? null) : get.call(this, key);
+      };
+      return Promise.resolve(work(lock)).finally(() => { Storage.prototype.getItem = get; });
+    });
+  };
+}"""
+
+
+def test_a_window_that_sees_the_queue_late_does_not_send_it_again(stand: Stand) -> None:
+    a = stand.open(clock=True)
+    b = a.context.new_page()
+    b.set_default_timeout(90000)
+    b.clock.install()
+    b.goto(stand.url)
+    expect(b.get_by_test_id("volume-value")).to_be_visible()
+    b.wait_for_load_state("networkidle")
+    b.clock.pause_at(max(a.evaluate("Date.now() / 1000"), b.evaluate("Date.now() / 1000")) + 1)
+    gate_a, gate_b = Gate(a, "drop"), Gate(b, "drop")
+    edit(a, 14)
+    expect_status(a, "pending", 1)
+    b.evaluate(LATE_STORAGE)
+    held: list[Route] = []
+    a.unroute("**/rebuild")
+    a.route("**/rebuild", held.append)  # A sends and keeps the lock until the request is answered
+    gate_b.status = None
+    # The clock of both windows stands still; "online" wakes exactly one of them
+    a.evaluate("window.dispatchEvent(new Event('online'))")
+    for _ in range(100):
+        if held:
+            break
+        a.wait_for_timeout(100)
+    assert held
+    b.evaluate("window.dispatchEvent(new Event('online'))")  # B asks for the lock while the queue says "sending"
+    b.wait_for_timeout(1000)
+    held[0].continue_()
+    expect_queue(a, 0)
+    b.wait_for_timeout(2000)
+    assert gate_b.sent == [] and gate_a.sent  # nothing left to send for B
+    assert (stand.part()["h"], rebuilds(stand)) == (14, 1)
