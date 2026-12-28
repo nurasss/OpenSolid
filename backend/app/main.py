@@ -1538,15 +1538,17 @@ def api_update_occurrence(
     found = next((o for o in occs if o["occurrenceId"] == occ_id), None)
     if found is None:
         raise ProblemError(404, "OCCURRENCE_NOT_FOUND", "Occurrence not found", f"'{occ_id}' not found.", "Check occurrence ID.", trace_id=principal.trace_id)
+    moved = False
     if "partRev" in payload:
         new_rev = int(payload["partRev"])
         _load_part_revision_or_404(db, principal, found["partId"], new_rev)
+        moved = new_rev != int(found.get("partRev", 1))
         found["partRev"] = new_rev
     for k in ("visible", "grounded", "transform", "name", "pinReason"):
         if k in payload:
             found[k] = payload[k]
     snap["occurrences"] = occs
-    if "partRev" in payload and has_face_mates(snap):
+    if moved and has_face_mates(snap):
         resolver = _mate_resolver(db, principal, art)
         if issues := resolver.issues(snap, occ_id):
             raise resolver.refuse(issues)

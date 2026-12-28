@@ -4,7 +4,9 @@ Mates saved by earlier releases hold a face name only. Such a name is accepted w
 one possible face for it. Which part revision it was selected on is not recorded: an occurrence could be moved to
 another revision in place without a trace. So the name has to lead to the same face from every part revision that
 existed when the assembly was saved, none of them edited in place since. A client that sends a bare name which was
-never saved has no such record.
+never saved has no such record. A save proves when a name was stored, not when it was picked, so an edit in place of
+such a revision refuses the name even if it happened before the first save (SLD-MATES-3). The same holds when the
+action journal does not cover every write of the part.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from app.cad.topo_naming import TopoRef
 from app.core.errors import ProblemError
 from app.core.security import Principal
 from app.db.models import Artifact, AuditLog, Revision
+from app.services.revision_service import snapshot_version_of
 
 # v1.0 and v1.1 logged a new revision with the first action, builds since 1.2.0-rc1 with the second one
 _WRITTEN_BEFORE_12 = "artifact.revision.create"
@@ -50,7 +53,6 @@ class _Record:
 
     name: TopoRef
     logged: int  # position in the audit log; whatever happened later has a larger one
-    copied: bool  # the draft is older than its copy, by an unknown time
     before_12: bool
 
 
@@ -193,7 +195,7 @@ class MateResolver:
                             "UNPROVEN_SAVE", f"Face '{stored.canonical}' was attached later to an assembly of an older release."
                         )
                     continue
-                out.append(_Record(stored, entry.id, entry.action == "conflict.save_copy", entry.action == _WRITTEN_BEFORE_12))
+                out.append(_Record(stored, entry.id, entry.action == _WRITTEN_BEFORE_12))
         return list(dict.fromkeys(out))
 
     def _part_log(self, part_id: str, after: int, actions: tuple[str, ...]) -> list[int]:
@@ -204,6 +206,24 @@ class MateResolver:
             )
         ).scalars() if r is not None]
 
+    def _check_journal(self, part: Artifact, latest: int) -> None:
+        """Every revision after the first and every write in place has to be in the journal (SLD-MATES-3).
+
+        The first revision may be seeded or imported without an entry. A later write of it still raises the version.
+        """
+        rows = list(self.db.execute(
+            select(AuditLog.action, AuditLog.new_rev).where(
+                AuditLog.org_id == self.principal.org_id, AuditLog.target_id == part.artifact_id,
+                AuditLog.action.in_((*_NEW_REVISION, *_EDITED_IN_PLACE)),
+            )
+        ))
+        created = {rev for action, rev in rows if action in _NEW_REVISION}
+        if set(range(2, latest + 1)) - created or len(rows) < snapshot_version_of(part) - 1:
+            raise MateRefError(
+                "NO_EVIDENCE",
+                f"The action journal of part '{part.artifact_id}' is incomplete, so an edit after the face was picked cannot be ruled out.",
+            )
+
     def _from_records(self, records: list[_Record], name: TopoRef, part_id: str, target: PartFaces) -> FaceSummary:
         if not records:
             raise MateRefError("NO_EVIDENCE", f"The mate names face '{name.canonical}' without evidence and was never saved like this.")
@@ -211,8 +231,12 @@ class MateResolver:
         found: dict[str, FaceSummary] = {}
         for record in records:
             latest = min(self._part_log(part_id, record.logged, _NEW_REVISION), default=part.current_rev + 1) - 1
-            if any(r <= latest for r in self._part_log(part_id, 0 if record.copied else record.logged, _EDITED_IN_PLACE)):
-                raise MateRefError("CHANGED", f"Part '{part_id}' was edited in place after face '{name.canonical}' was selected.")
+            self._check_journal(part, latest)
+            if any(r <= latest for r in self._part_log(part_id, 0, _EDITED_IN_PLACE)):
+                raise MateRefError(
+                    "CHANGED",
+                    f"Part '{part_id}' was edited in place, and it is not recorded whether face '{name.canonical}' was picked before that.",
+                )
             seen: set[str] = set()
             for source_rev in range(latest, 0, -1):
                 history = self._history(part_id, source_rev)
@@ -223,7 +247,7 @@ class MateResolver:
                 meanings = self._named(record, part_id, source_rev, source, name)
                 if meanings is None or len(meanings) > 1:
                     raise MateRefError(
-                        "AMBIGUOUS", f"Earlier builds gave the name '{name.canonical}' to different faces of this part.",
+                        "AMBIGUOUS", f"Earlier builds gave the name '{name.canonical}' to different faces of this part, so the name alone does not tell which one was picked.",
                         meanings if meanings and source is target else [],
                     )
                 for face in meanings:
