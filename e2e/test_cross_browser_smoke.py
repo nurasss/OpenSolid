@@ -66,6 +66,10 @@ def main() -> None:
                     ("firefox", p.firefox, ff_bin),
                     ("webkit", p.webkit, wk_bin),
                 ]:
+                    if os.environ.get("OPENSOLID_E2E_BROWSER", name) != name:
+                        continue
+                    if not exe and Path(launcher.executable_path).exists():
+                        exe = launcher.executable_path  # the build this Playwright version brought
                     if not exe:
                         results[name] = "SKIPPED (binary not found)"
                         continue

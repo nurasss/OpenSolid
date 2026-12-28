@@ -5,6 +5,7 @@ Real pieces: production frontend build, Chromium with an on-disk profile, uvicor
 
     pytest e2e/test_conflict_recovery.py      (needs `npm run build` in frontend/)
     OPENSOLID_E2E_CHROME=/path/to/chrome      overrides the browser binary
+    OPENSOLID_E2E_BROWSER=firefox             runs in Firefox instead of Chromium
     OPENSOLID_E2E_SHOTS=/dir                  saves screenshots
 """
 
@@ -32,6 +33,9 @@ CHROME = os.environ.get("OPENSOLID_E2E_CHROME") or (
     "/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").exists() else None
 )
 SHOTS = os.environ.get("OPENSOLID_E2E_SHOTS")
+ENGINE = os.environ.get("OPENSOLID_E2E_BROWSER", "chromium")
+CHROMIUM_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader",
+                 "--enable-unsafe-swiftshader"]
 PART = "part_plate_01"
 OUTBOX = "opensolid_offline_outbox_v1"
 expect.set_options(timeout=20000)  # software rendering and OCCT on a busy machine
@@ -80,13 +84,12 @@ class Stand:
         self.proc.wait(15)
 
     def open(self, profile: str = "A", ready: str = "volume-value", clock: bool = False) -> Page:
-        ctx = self.pw.chromium.launch_persistent_context(
+        ctx = getattr(self.pw, ENGINE).launch_persistent_context(
             str(self.tmp / f"profile_{profile}"),
-            executable_path=CHROME,
+            executable_path=CHROME if ENGINE == "chromium" else None,
             headless=True,
             viewport={"width": 1440, "height": 900},
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader",
-                  "--enable-unsafe-swiftshader"],
+            args=CHROMIUM_ARGS if ENGINE == "chromium" else [],
         )
         self.contexts.append(ctx)
         page = ctx.pages[0]

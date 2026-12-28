@@ -29,7 +29,8 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 SHOTS = ROOT / "qa" / "evidence" / "screenshots"
 SHOTS.mkdir(parents=True, exist_ok=True)
-CHROME = "/usr/bin/google-chrome"
+ENGINE = os.environ.get("OPENSOLID_E2E_BROWSER", "chromium")
+CHROME = "/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").exists() else None
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
 KAZAKH_GLYPHS = ["Ә", "Ғ", "Қ", "Ң", "Ө", "Ұ", "Ү", "Һ", "І"]
@@ -75,10 +76,10 @@ def main() -> None:
     try:
         wait_for_server()
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                executable_path=CHROME,
+            browser = getattr(p, ENGINE).launch(
+                executable_path=CHROME if ENGINE == "chromium" else None,
                 headless=True,
-                args=[
+                args=[] if ENGINE != "chromium" else [
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
                     "--use-gl=angle",
