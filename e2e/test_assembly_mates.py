@@ -6,6 +6,7 @@ done with the controls of the screen.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from playwright.sync_api import Page, expect
@@ -27,7 +28,7 @@ def _part(s: Stand, artifact_id: str, features: list[dict[str, Any]]) -> None:
                                                 "snapshot": {"features": features, "sketches": {}}})
 
 
-def _side(page: Page, side: str, occurrence: int, label: str) -> None:
+def _side(page: Page, side: str, occurrence: int, label: str | re.Pattern[str]) -> None:
     ids = page.get_by_test_id("asm-occurrence").evaluate_all("rows => rows.map(r => r.dataset.occurrence)")
     page.get_by_test_id(f"side-{side}-occurrence").select_option(ids[occurrence])
     faces = page.get_by_test_id(f"side-{side}-face")
@@ -35,7 +36,7 @@ def _side(page: Page, side: str, occurrence: int, label: str) -> None:
     faces.select_option(faces.locator("option", has_text=label).first.get_attribute("value"))
 
 
-def _mate(page: Page, kind: str, face_a: str, face_b: str, offset: str | None = None) -> None:
+def _mate(page: Page, kind: str, face_a: str | re.Pattern[str], face_b: str | re.Pattern[str], offset: str | None = None) -> None:
     page.get_by_test_id("mate-new").click()
     page.get_by_test_id("mate-kind").select_option(kind)
     _side(page, "A", 0, face_a)
@@ -64,12 +65,14 @@ def test_asm_01(stand: Stand) -> None:
     page = stand.open()
     page.get_by_test_id("mode-assembly").click()
     page.get_by_test_id("asm-new").click()
+    expect(page.get_by_test_id("asm-occurrence")).to_have_count(0)  # the empty new one, not the seeded
     for part in ("part_base", "part_shaft"):
         page.get_by_test_id("asm-add-part").select_option(part)
         page.get_by_test_id("asm-add").click()
     page.get_by_test_id("occ-grounded").first.check()
 
-    _mate(page, "coaxial", "hole · curved", "pin · curved")
+    # A curved face is listed by the coordinates of its centre, a flat one by its side
+    _mate(page, "coaxial", re.compile(r"hole · .*\("), re.compile(r"pin · .*\("))
     _solve(page, "SOLVED")
     page.get_by_test_id("apply-positions").click()
     _save(page)
