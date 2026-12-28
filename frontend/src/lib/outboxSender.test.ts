@@ -74,6 +74,7 @@ afterEach(() => {
   changeOutbox(() => []);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('automatic retries', () => {
@@ -195,14 +196,16 @@ describe('session, rights and users', () => {
   it.each([refusal(401), refusal(403, undefined, 'INVALID_SESSION'), refusal(403, undefined, 'SESSION_REVOKED')])(
     'waits for a new session of the same user after %#',
     async (lost) => {
-      const old = authFor(session('t1'), '');
+      // The random part of a key can spell anything; the token must not be something it can spell
+      vi.spyOn(Math, 'random').mockReturnValue(parseInt('t1aaaa', 36) / 36 ** 6);
+      const old = authFor(session('tok_old'), '');
       const w = openWindow([lost], old);
       w.sender.start();
       await w.sender.submit(entry(14, old));
       await tick(3_600_000);
       await w.sender.wake('now');
       expect(w.sent).toHaveLength(1);
-      expect(data.get(OUTBOX_KEY)).not.toContain('t1');
+      expect(data.get(OUTBOX_KEY)).not.toContain('tok_old');
 
       w.auth = authFor(session('t2', 'usr_b'), '');
       await w.sender.wake('now');
