@@ -119,6 +119,8 @@ from app.services.revision_service import (
     transition_revision_status,
     unpublish_artifact,
 )
+from app.services.package_format import PackageError
+from app.services.package_import import FOREIGN, import_project_package
 from app.services.seed_service import seed_demo_project
 from app.services.storage_service import (
     export_project_package,
@@ -160,7 +162,9 @@ app = FastAPI(
 
 # Largest file the parsers accept; checked again while the request body is received.
 MAX_UPLOAD_BYTES = MAX_FILE_BYTES
-_UPLOAD_PATHS = frozenset({"/v1/exchange/step/validate", "/v1/projects/import-package/validate"})
+_UPLOAD_PATHS = frozenset(
+    {"/v1/exchange/step/validate", "/v1/projects/import-package/validate", "/v1/projects/import-package"}
+)
 
 
 def _save_upload(upload: UploadFile, target: Path) -> None:
@@ -774,6 +778,39 @@ async def api_validate_package(
     return res
 
 
+@app.post("/v1/projects/import-package", status_code=201)
+async def api_import_package(
+    file: UploadFile = File(...),
+    principal: Principal = Depends(get_principal),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    require_permission(principal, "edit")
+
+    def run() -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as tmp:
+            zp = Path(tmp) / "upload.zip"
+            _save_upload(file, zp)
+            try:
+                result = import_project_package(db, principal, zp)
+                db.commit()
+            except PackageError as exc:
+                db.rollback()
+                raise ProblemError(
+                    422,
+                    exc.code,
+                    "Package cannot be opened",
+                    str(exc),
+                    "Nothing was written. Export a new package from the source and try again.",
+                    trace_id=principal.trace_id,
+                ) from None
+            except BaseException:
+                db.rollback()
+                raise
+        return result
+
+    return await run_in_threadpool(run)
+
+
 # ---------------- API-02 Revisions Command ----------------
 @app.get("/v1/artifacts/{artifact_id}")
 def get_artifact(
@@ -828,6 +865,8 @@ def list_revisions(
             "decisionReason": r.decision_reason,
             "decisionSignature": r.decision_signature,
             "releaseBlocked": r.release_blocked,
+            # Made elsewhere: who and what was decided there gives nobody a right or a signature here
+            "imported": r.author_id.startswith(FOREIGN),
         }
         for r in rows
     ]

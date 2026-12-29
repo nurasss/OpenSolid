@@ -9,7 +9,7 @@ import httpx
 
 from app import main as app_main
 
-PATHS = ("/v1/exchange/step/validate", "/v1/projects/import-package/validate")
+PATHS = ("/v1/exchange/step/validate", "/v1/projects/import-package/validate", "/v1/projects/import-package")
 HEADERS = {"X-Org-Id": "org_alpha", "X-User-Id": "usr_admin"}
 
 
@@ -93,4 +93,5 @@ def test_healthz_answers_while_a_file_is_parsed(client_ctx, monkeypatch) -> None
             assert (await upload).status_code == 200
 
     for path in PATHS:
-        asyncio.run(scenario(path))
+        if path.endswith(("validate",)):  # the import itself is not mocked here
+            asyncio.run(scenario(path))
