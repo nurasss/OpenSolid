@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Reques
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.cad.assembly_solver import Occurrence, RigidTransform, solve_assembly
@@ -1861,11 +1861,15 @@ def api_cancel_operation(
     ).scalar_one_or_none()
     if op is None:
         raise ProblemError(404, "OPERATION_NOT_FOUND", "Operation not found", f"'{operation_id}' not found.", "Check ID.", trace_id=principal.trace_id)
-    op.cancel_requested = True
-    if op.status in ("pending", "running"):
-        op.status = "canceled"
+    # A finished operation stays as it ended, also when it ends while this request runs
+    db.execute(
+        update(Operation)
+        .where(Operation.operation_id == op.operation_id, Operation.status.in_(("pending", "running")))
+        .values(status="canceled", cancel_requested=True)
+    )
     db.commit()
-    return {"operationId": op.operation_id, "status": op.status, "cancelRequested": True}
+    db.refresh(op)
+    return {"operationId": op.operation_id, "status": op.status, "cancelRequested": op.cancel_requested}
 
 
 # ---------------- Lifecycle (REV-01), Impact (REV-03), Conflicts (SYNC-13) ----------------

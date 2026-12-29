@@ -598,6 +598,30 @@ def propose_transfer(
     return 201, serialize_transfer(tr)
 
 
+def _decide(db: Session, tr: Transfer, **values: Any) -> bool:
+    """Take the proposal, if it is still one. Of two decisions made at once only the first finds it (D4)."""
+    taken = db.execute(
+        update(Transfer)
+        .where(Transfer.transfer_id == tr.transfer_id, Transfer.status == "proposed")
+        .values(**values)
+    )
+    return bool(taken.rowcount)  # type: ignore[attr-defined]
+
+
+def _already_decided(principal: Principal, tr: Transfer, wanted: str) -> dict[str, Any]:
+    """The same decision again is a replay; the opposite one is refused and changes nothing."""
+    if tr.status == wanted:
+        return serialize_transfer(tr, replayed=True)
+    raise ProblemError(
+        409,
+        "INVALID_STATE",
+        f"Transfer already {tr.status}",
+        f"A transfer that is {tr.status} cannot become {wanted}.",
+        "Create a new proposal.",
+        trace_id=principal.trace_id,
+    )
+
+
 def accept_transfer(
     db: Session,
     principal: Principal,
@@ -614,10 +638,8 @@ def accept_transfer(
     if tr is None:
         raise ProblemError(404, "TRANSFER_NOT_FOUND", "Transfer not found", f"Transfer '{transfer_id}' not found.", "Check transfer ID.", trace_id=principal.trace_id)
 
-    if tr.status == "accepted":
-        return serialize_transfer(tr, replayed=True)
-    if tr.status == "rejected":
-        raise ProblemError(409, "INVALID_STATE", "Transfer already rejected", "Rejected transfer cannot be accepted.", "Create a new proposal.", trace_id=principal.trace_id)
+    if tr.status != "proposed":
+        return _already_decided(principal, tr, "accepted")
     # Recheck pending records created before history tracking was introduced.
     if tr.is_stale or (
         tr.route_id == "X26"
@@ -663,8 +685,11 @@ def accept_transfer(
     elif tr.route_id == "X34":
         result_ref["totalQuantity"] = tr.payload.get("totalQuantity", 0)
 
-    tr.status = "accepted"
-    tr.result_ref = result_ref
+    if not _decide(db, tr, status="accepted", result_ref=result_ref):
+        db.rollback()
+        db.refresh(tr)
+        return _already_decided(principal, tr, "accepted")
+    db.refresh(tr)
 
     # Atomically emit outbox event in same transaction (SYNC-11)
     db.add(
@@ -706,8 +731,13 @@ def reject_transfer(
     ).scalar_one_or_none()
     if tr is None:
         raise ProblemError(404, "TRANSFER_NOT_FOUND", "Transfer not found", f"Transfer '{transfer_id}' not found.", "Check transfer ID.", trace_id=principal.trace_id)
-    tr.status = "rejected"
-    tr.decision_reason = reason or "Rejected by recipient."
+    if tr.status != "proposed":
+        return _already_decided(principal, tr, "rejected")
+    if not _decide(db, tr, status="rejected", decision_reason=reason or "Rejected by recipient."):
+        db.rollback()
+        db.refresh(tr)
+        return _already_decided(principal, tr, "rejected")
+    db.refresh(tr)
     log_audit(
         db,
         principal,
