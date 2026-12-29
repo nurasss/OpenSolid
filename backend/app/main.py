@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -21,6 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.cad.assembly_solver import Occurrence, RigidTransform, solve_assembly
@@ -64,7 +66,7 @@ from app.cad.sketch_solver import (
 )
 from app.cad.topo_naming import TopoRef
 from app.core.audit import list_audit_logs, log_audit
-from app.core.errors import ProblemError, register_exception_handlers
+from app.core.errors import ProblemError, get_trace_id, problem_response, register_exception_handlers
 from app.core.idempotency import (
     check_idempotency,
     compute_semantic_fingerprint,
@@ -192,6 +194,47 @@ app.add_middleware(
 )
 
 register_exception_handlers(app)
+
+
+def _record_refusal(request: Request, code: str) -> None:
+    """Who was refused what, on which object (D5). Nothing of the request's content is kept."""
+    principal: Principal | None = getattr(request.state, "principal", None)
+    if principal is None:  # not a known member of an organization: there is no log to write to
+        return
+    db: Session = request.state.db
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    try:
+        db.rollback()  # what the refused request had begun is not kept, the record of the refusal is
+        log_audit(
+            db,
+            principal,
+            action=f"{request.method} {path}"[:64],
+            target_type=(path.split("/") + ["", ""])[2][:64],
+            target_id=str(next(iter(request.path_params.values()), "-"))[:128],
+            outcome="denied",
+            meta={"code": code},
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logging.getLogger("opensolid").exception("A refusal could not be written to the audit log")
+
+
+@app.exception_handler(ProblemError)
+async def _handle_refusal(request: Request, exc: ProblemError) -> Response:
+    if exc.status == 403:
+        await run_in_threadpool(_record_refusal, request, exc.code)
+    return problem_response(
+        status=exc.status,
+        code=exc.code,
+        title=exc.title,
+        detail=exc.detail,
+        allowed_action=exc.allowed_action,
+        trace_id=exc.trace_id or get_trace_id(request),
+        diagnostics=exc.diagnostics,
+        headers=exc.headers,
+    )
 
 
 @app.middleware("http")

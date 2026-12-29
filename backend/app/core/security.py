@@ -168,6 +168,13 @@ def rate_limit_key(request: Request) -> str:
 
 def get_principal(request: Request, db: Session = Depends(get_db)) -> Principal:
     """Resolve authenticated principal with tenant scope (`org_id`)."""
+    principal = _resolve_principal(request, db)
+    # A refusal of this caller is written to the audit log of their own organization
+    request.state.principal, request.state.db = principal, db
+    return principal
+
+
+def _resolve_principal(request: Request, db: Session) -> Principal:
     trace_id = get_trace_id(request)
     local_mode = is_local_mode()
     token = request.headers.get("X-Session-Token")
