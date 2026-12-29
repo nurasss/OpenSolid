@@ -137,3 +137,15 @@ def test_a_search_is_not_repeated_from_the_same_start(monkeypatch: pytest.Monkey
     ], {})
     assert result.status == "CONFLICT" and result.conflicting_mate_ids == ["m0", "m1"]
     assert seen and all(len(starts) == len(set(starts)) for starts in seen.values())
+
+
+@pytest.mark.parametrize("length", [10, 100, 2000, 10000])
+def test_degrees_of_freedom_do_not_depend_on_the_size_of_the_part(length: int) -> None:
+    top = {"point": [length / 2, length / 4, length / 10], "normal": [0, 0, 1]}
+    bottom = {"point": [length / 2, length / 4, 0], "normal": [0, 0, -1]}
+    for kind, free in (("coincident_plane", 3), ("offset_plane", 3), ("coaxial", 2), ("parallel_plane", 4)):
+        result = solve_assembly(
+            [Occurrence("A", "p", 1, "a", grounded=True), Occurrence("B", "p", 1, "a")],
+            [Mate("m", kind, "A", top, "B", bottom, {"offsetMm": 10} if kind == "offset_plane" else {})], {},
+        )
+        assert result.dof_per_occurrence["B"] == free, (kind, result.dof_per_occurrence)

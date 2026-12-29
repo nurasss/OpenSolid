@@ -324,6 +324,17 @@ def _independent_rows(mate: Mate, tfs: dict[str, RigidTransform], bodies: dict[s
     return None
 
 
+def _length_rows(mate: Mate) -> np.ndarray:
+    """Which rows of `_independent_rows` are millimetres; the others compare directions."""
+    if mate.kind in ("coincident_plane", "offset_plane"):
+        return np.array([True, False, False, False])
+    if mate.kind == "coaxial":
+        return np.array([True] * 3 + [False] * 3)
+    if mate.kind == "distance":
+        return np.array([True] * (3 if float(mate.parameters.get("distanceMm", 0.0)) == 0.0 else 1))
+    return np.array([False] * 3)
+
+
 def _degrees_of_freedom(
     mates: list[Mate], occurrences: list[Occurrence], tfs: dict[str, RigidTransform],
     bodies: dict[str, BodyResult], occ_map: dict[str, Occurrence],
@@ -342,15 +353,26 @@ def _degrees_of_freedom(
             out[oid] = 6
             continue
 
-        def rows(step: np.ndarray, oid: str = oid, own: list[Mate] = own) -> np.ndarray:
+        # Without units, so that the rank does not depend on the size of the part (SLD-DOF-LARGE): a turn is taken
+        # about the middle of the mated points, shifts and distances are measured in the lever they make with it
+        frames = [_frames(m, tfs, bodies, occ_map) for m in own]
+        points = [f[0 if m.occ_a == oid else 2] for m, f in zip(own, frames, strict=True)]
+        centre = np.mean(points, axis=0)
+        lever = max(10.0, *(float(np.linalg.norm(p - centre)) for p in points),
+                    *(float(np.linalg.norm(pb - pa)) for pa, _, pb, _ in frames))
+        in_mm = np.concatenate([_length_rows(m) for m in own])
+
+        def rows(step: np.ndarray, oid: str = oid, own: list[Mate] = own, centre: np.ndarray = centre,
+                 lever: float = lever, in_mm: np.ndarray = in_mm) -> np.ndarray:
             # A small turn and shift from the solved pose: no singular angles, unlike the Euler ones
             base = tfs[oid].to_matrix()
-            turn = np.array([[0, -step[5], step[4]], [step[5], 0, -step[3]], [-step[4], step[3], 0]])
+            turn = np.eye(3) + np.array([[0, -step[5], step[4]], [step[5], 0, -step[3]], [-step[4], step[3], 0]])
             moved = base.copy()
-            moved[:3, :3] = (np.eye(3) + turn) @ base[:3, :3]
-            moved[:3, 3] = base[:3, 3] + step[:3]
+            moved[:3, :3] = turn @ base[:3, :3]
+            moved[:3, 3] = centre + turn @ (base[:3, 3] - centre) + step[:3] * lever
             pose = {**tfs, oid: _Fixed(moved)}
-            return np.concatenate([_independent_rows(m, pose, bodies, occ_map) for m in own])
+            values = np.concatenate([_independent_rows(m, pose, bodies, occ_map) for m in own])
+            return np.where(in_mm, values / lever, values)
 
         jacobian = np.column_stack([(rows(e) - rows(-e)) / (2 * _STEP) for e in np.eye(6) * _STEP])
         singular = np.linalg.svd(jacobian, compute_uv=False)
