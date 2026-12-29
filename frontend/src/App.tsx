@@ -12,6 +12,7 @@ import {
   Save,
   Scissors,
   Wifi,
+  Upload
 } from 'lucide-react';
 import { DICTS, faceText, formatDateAlmaty, formatLocaleNumber, type Locale } from './i18n';
 import { api, ApiProblemError, type ApiAuth } from './lib/api';
@@ -111,7 +112,7 @@ function Workspace({ session }: { session: Session | null }) {
   const [bomLines, setBomLines] = useState<BomLine[]>([]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditItem[]>([]);
-  const [revisions, setRevisions] = useState<{ rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[]>([]);
+  const [revisions, setRevisions] = useState<{ rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean; imported?: boolean }[]>([]);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [sectionSummary, setSectionSummary] = useState<{ cutOccurrenceCount: number; elapsedMs: number; totalAreaMm2: number; sections?: { occurrenceId: string }[] } | null>(null);
   const [sectionZ, setSectionZ] = useState<number>(5);
@@ -231,7 +232,9 @@ function Workspace({ session }: { session: Session | null }) {
   const hint = picked ? null : hintFace(part);
 
   // The latest choice of the user. A background refresh repeats it and never brings back an older one.
-  const wanted = useRef({ project: '', part: '', asm: '' });
+  // After a restart the project of last time opens again, not the first one
+  const lastProjectKey = `opensolid_last_project:${JSON.stringify([auth.orgId, auth.userId])}`;
+  const wanted = useRef({ project: localStorage.getItem(lastProjectKey) ?? '', part: '', asm: '' });
   const stateRequest = useRef(0);
   const refreshProjectState = useCallback(
     async (targetProjectId?: string, preferPartId?: string, preferAsmId?: string) => {
@@ -260,6 +263,11 @@ function Workspace({ session }: { session: Session | null }) {
         setProjects(projList);
         setProjectId(pid);
         setArtifacts(artList);
+        try {
+          if (pid) localStorage.setItem(lastProjectKey, pid);
+        } catch {
+          /* only the choice of the next start is lost */
+        }
 
         const parts = artList.filter((a) => a.kind === 'part');
         const asms = artList.filter((a) => a.kind === 'assembly');
@@ -608,6 +616,26 @@ function Workspace({ session }: { session: Session | null }) {
       setLastMsg(`${dict.ui.createdProject}: ${created.name}`);
     } catch (err) {
       handleProblem(err);
+    }
+  };
+
+  const packageInput = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const handleImportPackage = async (file: File | undefined) => {
+    if (!file || importing) return;
+    setImporting(true);
+    try {
+      const opened = await api.importPackage(auth, file);
+      await refreshProjectState(opened.projectId);
+      const lost = [
+        opened.missingLinks ? `${dict.ui.importMissingLinks}: ${opened.missingLinks}` : '',
+        opened.releasesNotRestored ? `${dict.ui.importReleases}: ${opened.releasesNotRestored}` : '',
+      ].filter(Boolean);
+      setLastMsg([`${dict.ui.importedProject}: ${opened.name}`, ...lost].join(' · '));
+    } catch (err) {
+      handleProblem(err);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -1075,6 +1103,26 @@ function Workspace({ session }: { session: Session | null }) {
           >
             <Download size={12} /> {dict.btnExportPkg}
           </button>
+          <button
+            className="btn btn-sm"
+            data-testid="import-package"
+            disabled={importing || !can(auth, 'edit')}
+            onClick={() => packageInput.current?.click()}
+          >
+            <Upload size={12} /> {dict.ui.openPackage}
+          </button>
+          <input
+            ref={packageInput}
+            type="file"
+            accept=".zip,application/zip"
+            aria-label={dict.ui.openPackage}
+            data-testid="import-package-file"
+            hidden
+            onChange={(e) => {
+              void handleImportPackage(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
         </div>
       </header>
 

@@ -91,6 +91,11 @@ export interface UiDict {
   safetyLocal: string;
   checkAndRetry: string;
   createdProject: string;
+  openPackage: string;
+  importedProject: string;
+  importMissingLinks: string;
+  importReleases: string;
+  imported: string;
   createdPart: string;
   previewed: string;
   rebound: string;
@@ -197,6 +202,11 @@ export const UI_RU: UiDict = {
   safetyLocal: "Локальные данные сохранены.",
   checkAndRetry: "Проверьте ввод и повторите.",
   createdProject: "Создан пустой проект",
+  openPackage: "Открыть пакет",
+  importedProject: "Открыта копия проекта из пакета",
+  importMissingLinks: "ссылок без цели",
+  importReleases: "внешних передач не перенесено",
+  imported: "перенесено",
   createdPart: "Создана деталь",
   previewed: "Предпросмотр, не сохранено",
   rebound: "Ссылка переназначена",
@@ -301,6 +311,11 @@ export const UI_KK: UiDict = {
   safetyLocal: "Жергілікті деректер сақталды.",
   checkAndRetry: "Енгізуді тексеріп, қайталаңыз.",
   createdProject: "Бос жоба жасалды",
+  openPackage: "Пакетті ашу",
+  importedProject: "Пакеттегі жобаның көшірмесі ашылды",
+  importMissingLinks: "мақсаты жоқ сілтемелер",
+  importReleases: "көшірілмеген сыртқы тасымалдар",
+  imported: "көшірілген",
   createdPart: "Бөлшек жасалды",
   previewed: "Алдын ала көру, сақталмаған",
   rebound: "Сілтеме қайта байланыстырылды",
@@ -405,6 +420,11 @@ export const UI_EN: UiDict = {
   safetyLocal: "Local workspace preserved.",
   checkAndRetry: "Verify inputs and retry.",
   createdProject: "Created empty project",
+  openPackage: "Open package",
+  importedProject: "Opened a copy of the project from the package",
+  importMissingLinks: "links without a target",
+  importReleases: "external transfers not carried over",
+  imported: "carried over",
   createdPart: "Created part",
   previewed: "Preview, not saved",
   rebound: "Rebound",

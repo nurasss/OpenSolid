@@ -46,7 +46,7 @@ interface InspectorPanelProps {
   bomLines: BomLine[];
   transfers: TransferItem[];
   auditLogs: AuditItem[];
-  revisions: { rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean }[];
+  revisions: { rev: number; status: string; decisionSignature: string | null; releaseBlocked: boolean; imported?: boolean }[];
   conflictPanel: ReactNode;
   onUpdateFeatureHeight: (featureId: string, heightMm: number) => void;
   onPreviewFeatureHeight: (featureId: string, heightMm: number) => void;
@@ -550,6 +550,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
               {revisions.map((r) => (
                 <div key={r.rev} className="os-row" style={{ justifyContent: 'space-between', padding: '3px 0' }}>
                   <span className="os-mono">rev {r.rev} — {stateName(r.status)}</span>
+                  {r.imported && <span className="badge badge-warn" data-testid="rev-imported">{ui.imported}</span>}
                   {r.decisionSignature && (
                     <span className="badge badge-ok"><Lock size={10} /> {ui.signed}</span>
                   )}

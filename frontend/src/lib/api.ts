@@ -105,7 +105,30 @@ async function reqJson<T>(path: string, auth: ApiAuth, init?: RequestInit & { ne
   return (await res.json()) as T;
 }
 
+export interface ImportedProject {
+  projectId: string;
+  name: string;
+  revisions: number;
+  missingLinks: number;
+  releasesNotRestored: number;
+}
+
 export const api = {
+  /** Opens a transferred project as a new copy; the server checks the whole package before it writes */
+  importPackage: async (auth: ApiAuth, file: File): Promise<ImportedProject> => {
+    requireAny(auth, ['edit']);
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${API_BASE}/v1/projects/import-package`, {
+      method: 'POST',
+      headers: authHeaders(auth),
+      body: form,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!res.ok) throw await problemFrom(res);
+    return (await res.json()) as ImportedProject;
+  },
+
   listProjects: (auth: ApiAuth) => reqJson<ProjectItem[]>('/v1/projects', auth),
 
   createProject: (auth: ApiAuth, payload: { name: string; defaultUnit?: string; projectId?: string }) =>
