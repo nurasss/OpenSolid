@@ -56,6 +56,9 @@ interface InspectorPanelProps {
   onSplitFace: () => void;
   onConfirmContour: () => void;
   onOpenRebind: () => void;
+  /** What can be done with the last rebind, if anything */
+  rebindStep: 'undo' | 'redo' | null;
+  onRebindStep: () => void;
   onExportFormat: (fmt: 'step' | 'stl' | 'dxf') => void;
   onToggleOccVisibility: (occId: string) => void;
   onAddOccurrence: (partId: string, partRev: number) => void;
@@ -225,6 +228,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <p style={{ margin: '0 0 8px', fontSize: 11 }}>{dict.rebindBody}</p>
                 <button className="btn btn-danger btn-sm" onClick={props.onOpenRebind}>
                   {dict.btnRebind}
+                </button>
+              </div>
+            )}
+
+            {props.rebindStep && (
+              <div className="os-section">
+                <button className="btn btn-sm" data-testid={`rebind-${props.rebindStep}`} onClick={props.onRebindStep}>
+                  {props.rebindStep === 'undo' ? ui.rebindUndo : ui.rebindRedo}
                 </button>
               </div>
             )}
@@ -502,6 +513,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <div style={{ fontSize: 10, color: 'var(--ink-muted)' }}>
                   <Clock size={10} /> {formatDateAlmaty(tr.occurredAt, locale)} (UTC+5)
                 </div>
+                {tr.routeId === 'X26' && typeof tr.payload?.proposedValueMm === 'number' && (
+                  <div style={{ fontSize: 11 }} data-testid="x26-proposal">
+                    {String(tr.payload.parameter)} = {formatLocaleNumber(tr.payload.proposedValueMm, locale)} mm. {ui.enterByHand}
+                  </div>
+                )}
                 {tr.status === 'proposed' && (
                   <button
                     className="btn btn-primary btn-sm"

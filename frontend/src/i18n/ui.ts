@@ -99,6 +99,11 @@ export interface UiDict {
   createdPart: string;
   previewed: string;
   rebound: string;
+  rebindUndo: string;
+  rebindRedo: string;
+  rebindUndone: string;
+  rebindRedone: string;
+  enterByHand: string;
   exported: string;
   visibility: string;
   addedOccurrence: string;
@@ -210,6 +215,11 @@ export const UI_RU: UiDict = {
   createdPart: "Создана деталь",
   previewed: "Предпросмотр, не сохранено",
   rebound: "Ссылка переназначена",
+  rebindUndo: "Отменить перепривязку",
+  rebindRedo: "Повторить перепривязку",
+  rebindUndone: "Перепривязка отменена",
+  rebindRedone: "Перепривязка повторена",
+  enterByHand: "Деталь не изменяется, внесите размер вручную.",
   exported: "Выгружено",
   visibility: "Видимость изменена, спецификация та же",
   addedOccurrence: "Добавлено вхождение",
@@ -319,6 +329,11 @@ export const UI_KK: UiDict = {
   createdPart: "Бөлшек жасалды",
   previewed: "Алдын ала көру, сақталмаған",
   rebound: "Сілтеме қайта байланыстырылды",
+  rebindUndo: "Қайта байлауды болдырмау",
+  rebindRedo: "Қайта байлауды қайталау",
+  rebindUndone: "Қайта байлау болдырылмады",
+  rebindRedone: "Қайта байлау қайталанды",
+  enterByHand: "Бөлшек өзгермейді, өлшемді қолмен енгізіңіз.",
   exported: "Экспортталды",
   visibility: "Көріну өзгерді, ерекшелік сол күйі",
   addedOccurrence: "Кіріс қосылды",
@@ -428,6 +443,11 @@ export const UI_EN: UiDict = {
   createdPart: "Created part",
   previewed: "Preview, not saved",
   rebound: "Rebound",
+  rebindUndo: "Undo rebind",
+  rebindRedo: "Redo rebind",
+  rebindUndone: "Rebind undone",
+  rebindRedone: "Rebind redone",
+  enterByHand: "The part does not change, enter the size by hand.",
   exported: "Exported",
   visibility: "Visibility toggled, BOM unchanged",
   addedOccurrence: "Added occurrence",

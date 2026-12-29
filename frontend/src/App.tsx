@@ -123,6 +123,8 @@ function Workspace({ session }: { session: Session | null }) {
   const [lastMsg, setLastMsg] = useState<string>('');
   const [errorBanner, setErrorBanner] = useState<{ cause: string; safety: string; next: string } | null>(null);
   const [rebindOpen, setRebindOpen] = useState<boolean>(false);
+  // The last rebind of this window (CAD-05): `before` and `after` are the features of the part around it
+  const [lastRebind, setLastRebind] = useState<{ partId: string; before: FeatureItem[]; after: FeatureItem[] } | null>(null);
 
   const [offline, setOffline] = useState<boolean>(loadOffline);
   const [outbox, setOutbox] = useState<OutboxEntry[]>(() => changeOutbox((all) => all).entries);
@@ -797,13 +799,30 @@ function Workspace({ session }: { session: Session | null }) {
   const handleRebindConfirm = async (featureId: string, faceRef: TopoRef) => {
     if (!part) return;
     try {
+      const before = part.snapshot.features ?? [];
       await api.rebindPart(auth, part.artifactId, featureId, faceRef);
       setRebindOpen(false);
+      const after = (await api.getArtifact(auth, part.artifactId)).snapshot.features ?? [];
+      setLastRebind({ partId: part.artifactId, before, after });
       await refreshProjectState(projectId, part.artifactId);
       setLastMsg(`${dict.ui.rebound}: ${featureId} → ${faceRef.canonical}`);
     } catch (err) {
       handleProblem(err);
     }
+  };
+
+  const definitionOf = ({ state: _state, diagnostics: _diagnostics, ...definition }: FeatureItem) => definition;
+  // Only over exactly what the rebind wrote or the undo restored: a later edit is never thrown away by it
+  const rebindStep = (() => {
+    if (!part || lastRebind?.partId !== part.artifactId || part.status !== 'draft') return null;
+    const now = JSON.stringify((part.snapshot.features ?? []).map(definitionOf));
+    if (now === JSON.stringify(lastRebind.after.map(definitionOf))) return 'undo' as const;
+    return now === JSON.stringify(lastRebind.before.map(definitionOf)) ? ('redo' as const) : null;
+  })();
+  const handleRebindStep = async () => {
+    if (!part || !lastRebind || !rebindStep) return;
+    const undo = rebindStep === 'undo';
+    await submitRebuild(part, undo ? lastRebind.before : lastRebind.after, undo ? dict.ui.rebindUndone : dict.ui.rebindRedone);
   };
 
   // The part on the screen may already be the previous one while the next is loading
@@ -1448,6 +1467,8 @@ function Workspace({ session }: { session: Session | null }) {
           onSplitFace={() => void handleSplitFace()}
           onConfirmContour={() => void handleConfirmContour()}
           onOpenRebind={() => setRebindOpen(true)}
+          rebindStep={rebindStep}
+          onRebindStep={() => void handleRebindStep()}
           onExportFormat={(fmt) => void handleExportFormat(fmt)}
           onToggleOccVisibility={handleToggleOccVisibility}
           onAddOccurrence={(pid, prev) => void handleAddOccurrence(pid, prev)}
