@@ -17,12 +17,10 @@ import os
 import subprocess
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 from typing import Any
 
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
-MAX_DECOMPRESS_RATIO = 20.0
 MAX_WALL_TIMEOUT_S = 20.0
 MAX_CPU_SECONDS = 15
 MAX_ADDRESS_SPACE_BYTES = 1536 * 1024 * 1024  # 1.5 GB
@@ -34,39 +32,6 @@ class SandboxError(RuntimeError):
 
 class SandboxTimeout(SandboxError):
     """The parser did not finish in time and was killed."""
-
-
-def validate_zip_limits(zip_path: Path, max_ratio: float = MAX_DECOMPRESS_RATIO) -> dict[str, Any]:
-    """Validate archive size, decompression ratio, duplicate paths, and path traversal."""
-    if not zip_path.exists():
-        raise SandboxError("Archive does not exist.")
-    compressed_size = zip_path.stat().st_size
-    if compressed_size > MAX_FILE_BYTES:
-        raise SandboxError(f"Archive exceeds maximum size limit ({MAX_FILE_BYTES} bytes).")
-    total_uncompressed = 0
-    seen: set[str] = set()
-    entries: list[str] = []
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
-            name = info.filename
-            norm = os.path.normpath(name).replace("\\", "/")
-            if norm.startswith("/") or norm.startswith("..") or "/../" in f"/{norm}/":
-                raise SandboxError(f"Path traversal blocked in archive entry: '{name}'.")
-            if norm in seen:
-                raise SandboxError(f"Duplicate entry in archive: '{name}'.")
-            seen.add(norm)
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_FILE_BYTES * 4:
-                raise SandboxError("Uncompressed archive size exceeds limit.")
-            if info.compress_size > 0 and (info.file_size / info.compress_size) > max_ratio:
-                raise SandboxError(
-                    f"Archive entry '{name}' exceeds decompression ratio limit ({max_ratio}x)."
-                )
-            entries.append(norm)
-    overall_ratio = total_uncompressed / max(compressed_size, 1)
-    if compressed_size > 1024 and overall_ratio > max_ratio:
-        raise SandboxError(f"Overall archive compression ratio {overall_ratio:.1f}x exceeds limit.")
-    return {"entries": entries, "compressedBytes": compressed_size, "uncompressedBytes": total_uncompressed}
 
 
 # Runs first inside the parser process, before any untrusted byte is read. POSIX uses rlimits,

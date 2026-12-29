@@ -15,9 +15,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.cad.sandbox_parser import SandboxError, validate_zip_limits
 from app.core.errors import ProblemError
-from app.db.models import Artifact, Project, Revision, Transfer
+from app.db.models import Artifact, Comment, Project, Revision, Transfer
+from app.services.package_format import PackageError, read_package
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -165,6 +165,15 @@ def export_project_package(
                 "status": art.status,
                 "derivedFrom": art.derived_from,
                 "ownerApp": art.owner_app,
+                "isStale": art.is_stale,
+                "staleReason": art.stale_reason,
+                "unpublishedReason": art.unpublished_reason,
+                "comments": [
+                    {"rev": c.rev, "authorId": c.author_id, "body": c.body, "createdAt": c.created_at.isoformat()}
+                    for c in db.execute(
+                        select(Comment).where(Comment.artifact_id == art.artifact_id).order_by(Comment.created_at)
+                    ).scalars()
+                ],
                 "revisions": [
                     {
                         "rev": r.rev,
@@ -176,6 +185,7 @@ def export_project_package(
                         "reviewerId": r.reviewer_id,
                         "decisionReason": r.decision_reason,
                         "releaseBlocked": r.release_blocked,
+                        "createdAt": r.created_at.isoformat(),
                     }
                     for r in revs
                 ],
@@ -260,8 +270,10 @@ def export_project_package(
 
         # Exclude personal tokens, local paths, caches, outbox queues explicitly!
         manifest: dict[str, Any] = {
-            "schemaVersion": "1.0",
+            "schemaVersion": "1.1",
             "projectId": project.project_id,
+            "ownerId": project.owner_id,
+            "description": project.description,
             "name": project.name,
             "defaultUnit": project.default_unit,
             "artifacts": artifact_list,
@@ -279,6 +291,17 @@ def export_project_package(
                 if file_p.is_file():
                     arc = file_p.relative_to(stage).as_posix()
                     zf.write(file_p, arcname=arc)
+        # What this server could not open again must not leave it as a backup
+        checked = validate_project_package(tmp_zip)
+        if not checked["ok"]:
+            tmp_zip.unlink()
+            raise ProblemError(
+                422,
+                "PACKAGE_NOT_PORTABLE",
+                "Project cannot be packaged",
+                f"The package would not open again: {checked['detail']}",
+                "Split the project or remove the object named above, then export again.",
+            )
         os.replace(str(tmp_zip), str(out_zip_path))
 
     _ = base_dir
@@ -288,66 +311,10 @@ def export_project_package(
 def validate_project_package(zip_path: Path) -> dict[str, Any]:
     """Strictly validate a PKG-01 package BEFORE modifying any working project state."""
     try:
-        zip_meta = validate_zip_limits(zip_path)
-    except SandboxError as exc:
-        return {"ok": False, "code": "PACKAGE_LIMIT_OR_PATH", "detail": str(exc)}
-
-    entries = set(zip_meta["entries"])
-    if "project.json" not in entries:
-        return {"ok": False, "code": "MISSING_MANIFEST", "detail": "project.json not found in package."}
-
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        try:
-            manifest = json.loads(zf.read("project.json").decode("utf-8"))
-        except Exception as exc:
-            return {"ok": False, "code": "CORRUPT_MANIFEST", "detail": f"Invalid project.json: {exc}"}
-
-        for required_key in ("schemaVersion", "projectId", "artifacts", "owners", "dependencies", "attachments"):
-            if required_key not in manifest:
-                return {"ok": False, "code": "INVALID_MANIFEST", "detail": f"Missing field '{required_key}'."}
-
-        # Ensure forbidden runtime/secret entries are absent
-        for e in entries:
-            if e.startswith(".cache/") or "outbox" in e.lower() or e.endswith(".key") or e.endswith(".pem"):
-                return {"ok": False, "code": "FORBIDDEN_PACKAGE_ENTRY", "detail": f"Disallowed file '{e}'."}
-
-        seen_paths: set[str] = set()
-        artifact_ids = {a["artifactId"] for a in manifest["artifacts"]}
-        for att in manifest["attachments"]:
-            rel = str(att.get("path", "")).replace("\\", "/")
-            norm = os.path.normpath(rel).replace("\\", "/")
-            if norm.startswith("/") or norm.startswith("..") or norm != rel:
-                return {"ok": False, "code": "INVALID_ATTACHMENT_PATH", "detail": f"Unsafe path '{rel}'."}
-            if norm in seen_paths:
-                return {"ok": False, "code": "DUPLICATE_ATTACHMENT", "detail": f"Duplicate path '{norm}'."}
-            seen_paths.add(norm)
-            if norm not in entries:
-                return {"ok": False, "code": "MISSING_ATTACHMENT", "detail": f"Referenced file missing: '{norm}'."}
-            data = zf.read(norm)
-            if len(data) != int(att.get("byteLength", -1)):
-                return {
-                    "ok": False,
-                    "code": "SIZE_MISMATCH",
-                    "detail": f"Byte length mismatch for '{norm}': {len(data)} != {att.get('byteLength')}.",
-                }
-            actual_sha = sha256_bytes(data)
-            if actual_sha != att.get("sha256"):
-                return {
-                    "ok": False,
-                    "code": "CHECKSUM_MISMATCH",
-                    "detail": f"SHA-256 mismatch for '{norm}': {actual_sha} != {att.get('sha256')}.",
-                }
-
-        # Check mandatory dependency reachability
-        for dep in manifest["dependencies"]:
-            if dep.get("from") not in artifact_ids:
-                return {
-                    "ok": False,
-                    "code": "UNREACHABLE_REF",
-                    "detail": f"Dependency source '{dep.get('from')}' missing from artifacts list.",
-                }
-
-    return {"ok": True, "manifest": manifest, "entryCount": len(entries)}
+        manifest, _, entries = read_package(zip_path)
+    except PackageError as exc:
+        return {"ok": False, "code": exc.code, "detail": str(exc)}
+    return {"ok": True, "manifest": manifest, "entryCount": entries}
 
 
 def write_autosave_snapshot(workspace_dir: Path, project_id: str, doc_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
