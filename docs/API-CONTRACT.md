@@ -25,7 +25,7 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 ## Registered Wave 5 Routes
 | Route | Direction | Kind | Semantics | Verification Guarantee |
 | --- | --- | --- | --- | --- |
-| `X26` | OpenMath → OpenSolid | `ParameterSet` | Request | `0.12 m` → proposed `120 mm`; reject leaves part unchanged |
+| `X26` | OpenMath → OpenSolid | `ParameterSet` | Request | `0.12 m` → proposed `120 mm`; neither accept nor reject changes the part: `resultRef` has `applied: false`, `manualEntryRequired: true` |
 | `X27` | OpenSolid → OpenMath | `BodyMetrics` | Release | Pins calc to source rev; `autoFeedbackLoop=true` rejected (`409 AUTO_LOOP_FORBIDDEN`) |
 | `X32` | OpenSolid → OpenLaser | `FaceLoops` | Release | Requires planar face + fresh `confirmedContourHash` matching `rev.geometry_hash`; **both** propose and accept verify `units == "mm"`, `isPlanar`, `thicknessMm`, `outerLoop`, and `innerLoops` against `confirmed_contour_data` (`422 CONTOUR_PAYLOAD_MISMATCH` on tamper/mismatch) |
 | `X33` | OpenSolid → OpenCad | `PartViews` | Binding | Lost/split face flags dependent dimensions `STALE_REF` |
@@ -34,6 +34,12 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 ## Core Endpoints (v1.1.0 additions marked `*`)
 - `POST /v1/auth/session` `*` — issues signed 5-part `X-Session-Token` (TTL 8h) for an authorized member.
 - `GET /v1/projects`, `POST /v1/projects` `*`, `POST /v1/projects/{project_id}/artifacts` `*` — arbitrary project/part/assembly creation.
+- `POST /v1/projects/{project_id}/export-package` (needs `export` and `read_draft`), `POST /v1/projects/import-package/validate`, `POST /v1/projects/import-package` — a package (`schemaVersion` 1.1; 1.0 is read too) opens as a new project with new ids in one transaction (`201`). A damaged, oversized or unknown package is `422` with a code, and nothing is written.
+- **Request bodies** are strict JSON: `NaN`, `Infinity`, numbers out of range, NUL and broken Unicode, wrong types and missing fields answer `422`, mostly `INVALID_SCHEMA` with the name of the field.
+- **Reading without `read_draft`** (`reader`, `auditor`): only published revisions, on every address. The latest published revision stays readable under a newer draft and is shown as the current one. `GET /v1/transfers` is empty, a package cannot be exported.
+- A refusal for lack of rights (`403`) is kept in the audit log with `outcome: denied`.
+- `POST /v1/parts/{id}/export/{fmt}` answers `409 RELEASE_BLOCKED` while an operation of the part is not built. `rebind` to a face that does not exist is `422 FACE_NOT_FOUND`; nothing is written.
+- `POST /v1/transfers/{id}/accept` and `/reject`: the first decision stays; the opposite one is `409 INVALID_STATE`, the same one is a replay.
 - `GET /v1/parts/{artifact_id}/face-loops` `*` — extracts exact planar outer/inner loops, `thicknessMm`, and `units` from the real OCCT body.
 - Face names (`<featureId>:face:<localKey>`) follow the whole history of the part and do not depend on caches or on intermediate results; they are the same as in v1.0 and v1.1. Builds `1.2.0-rc1`–`rc3` could give a face another name after a restart.
 - `GET /v1/artifacts/{id}` checks that the confirmed face still exists and is the same one (stored loops, or the stored measurements for a v1.0 confirmation). If this cannot be proven, it answers `isStale: true` with `staleReason`; nothing is written. The project list shows the stored flag only.

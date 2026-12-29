@@ -88,7 +88,7 @@ def measure_cold_start_ms() -> float:
 def measure_real_http_command_ack() -> tuple[list[float], list[float]]:
     from fastapi.testclient import TestClient
 
-    with tempfile.TemporaryDirectory(prefix="opensolid_bench_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="opensolid_bench_", ignore_cleanup_errors=True) as tmpdir:
         os.environ["OPENSOLID_DATA_DIR"] = tmpdir
         os.environ["OPENSOLID_LOCAL_MODE"] = "true"
         os.environ["OPENSOLID_AUTO_SEED"] = "true"
@@ -227,7 +227,7 @@ def main() -> None:
     ack_cmd_p95 = p95(cmd_preview_ack_ms)
 
     report = {
-        "version": "1.2.0-rc4",
+        "version": "1.2.0-rc5",
         "host": host_info,
         "methodology": (
             "PERF-02: 3 warmups + 30 measured runs for full uncached 50-feature rebuild, "
