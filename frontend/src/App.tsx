@@ -31,7 +31,7 @@ import { loadDrafts, saveDraft } from './lib/drafts';
 import { explainNetwork, explainProblem } from './lib/serverText';
 import { changeOutbox, damagedRecords, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
-import { diskTakes, queueCopied } from './lib/queueMirror';
+import { queueCopied } from './lib/queueMirror';
 import { can } from './lib/permissions';
 import { isWaiting } from './lib/retryPolicy';
 import { authFor, type Session } from './lib/session';
@@ -442,7 +442,7 @@ function Workspace({ session }: { session: Session | null }) {
   }, [auth.orgId, auth.userId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dropDraft = (asmId: string) => {
-    saveDraft(auth, 'asm', asmId, null);
+    void saveDraft(auth, 'asm', asmId, null);
     setAsmDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== asmId)));
   };
 
@@ -452,8 +452,7 @@ function Workspace({ session }: { session: Session | null }) {
     else {
       const draft = { base: asmDrafts[asm.artifactId]?.base ?? asm, now: next };
       const warn = () => setErrorBanner({ cause: dict.conflict.notStored, safety: '—', next: dict.conflict.notStoredNext });
-      const kept = saveDraft(auth, 'asm', asm.artifactId, draft) ? diskTakes(draft) : Promise.resolve(false);
-      void kept.then((taken) => {
+      void saveDraft(auth, 'asm', asm.artifactId, draft).then((taken) => {
         setDraftRefused(!taken);
         if (!taken) warn();
       });

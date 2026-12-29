@@ -13,8 +13,18 @@ import type { OutboxEntry } from './types';
 export interface CopyStore {
   read: () => Promise<OutboxEntry[]>;
   write: (entries: OutboxEntry[]) => Promise<void>;
-  /** Writes something of the same size as `value` aside, to learn whether the disk takes it */
-  probe: (value: unknown) => Promise<void>;
+}
+
+/** An unsent draft as it lies on disk; `value` null: sent or discarded at that time */
+export interface DraftRecord {
+  draftAt: number;
+  value: unknown;
+}
+
+export interface DraftCopy {
+  /** false: the disk did not take it, or did not answer */
+  writeDraft: (key: string, record: DraftRecord) => Promise<boolean>;
+  readDrafts: (prefix: string) => Promise<[string, DraftRecord][]>;
 }
 
 /** A storage that does not answer must not stop the application or the queue */
@@ -29,7 +39,7 @@ const inTime = <T,>(job: Promise<T>, otherwise: T): Promise<T> =>
     });
   });
 
-function indexedDbCopy(): CopyStore | null {
+function indexedDbCopy(): (CopyStore & DraftCopy) | null {
   if (typeof indexedDB === 'undefined') return null;
   let opening: Promise<IDBDatabase> | null = null;
   const open = () => {
@@ -44,13 +54,13 @@ function indexedDbCopy(): CopyStore | null {
     });
     return opening;
   };
-  const run = async <T,>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+  const run = async <T,>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | (() => T)): Promise<T> => {
     const db = await open();
     return new Promise<T>((resolve, reject) => {
       // "strict": complete means on disk, not only handed to the engine
       const transaction = db.transaction('copy', mode, { durability: 'strict' });
       const request = work(transaction.objectStore('copy'));
-      transaction.oncomplete = () => resolve(request.result);
+      transaction.oncomplete = () => resolve(typeof request === 'function' ? request() : request.result);
       transaction.onerror = transaction.onabort = () => reject(transaction.error);
     });
   };
@@ -62,17 +72,36 @@ function indexedDbCopy(): CopyStore | null {
     write: async (entries) => {
       await run('readwrite', (store) => store.put(entries, 'outbox'));
     },
-    probe: async (value) => {
-      await run('readwrite', (store) => store.put(value, 'probe'));
-    },
+    writeDraft: (key, record) =>
+      confirmed(
+        run('readwrite', (store) => {
+          // Another window may have written a later version of the same draft meanwhile
+          const held = store.get(key);
+          held.onsuccess = () => {
+            if (!(held.result?.draftAt > record.draftAt)) store.put(record, key);
+          };
+          return () => undefined;
+        }),
+      ),
+    readDrafts: (prefix) =>
+      inTime(
+        run('readonly', (store) => {
+          const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+          const keys = store.getAllKeys(range);
+          const values = store.getAll(range);
+          return () => keys.result.map((key, i): [string, DraftRecord] => [String(key), values.result[i] as DraftRecord]);
+        }),
+        [],
+      ),
   };
 }
 
 const store = indexedDbCopy();
+export const draftCopy: DraftCopy | null = store;
 /** Without a copy store there is nothing better to ask than `localStorage` itself */
 let written: Promise<boolean> = Promise.resolve(true);
 
-const confirmed = (job: Promise<void>): Promise<boolean> => inTime(job.then(() => true), false);
+const confirmed = (job: Promise<unknown>): Promise<boolean> => inTime(job.then(() => true), false);
 
 export function copyQueue(entries: OutboxEntry[], to: CopyStore | null = store): void {
   if (to) written = confirmed(to.write(entries));
@@ -81,11 +110,6 @@ export function copyQueue(entries: OutboxEntry[], to: CopyStore | null = store):
 /** Waits for the latest copy, an edit is sent only after that. false: the disk did not take it, or did not answer */
 export function queueCopied(): Promise<boolean> {
   return written;
-}
-
-/** For work kept only in `localStorage` (drafts): would the disk take that much now */
-export function diskTakes(value: unknown, to: CopyStore | null = store): Promise<boolean> {
-  return to ? confirmed(to.probe(value)) : Promise.resolve(true);
 }
 
 /** Before the first screen: edits `localStorage` no longer holds return to the queue */

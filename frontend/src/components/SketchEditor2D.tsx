@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { loadDraft, saveDraft } from '../lib/drafts';
-import { diskTakes } from '../lib/queueMirror';
 import { AlertTriangle, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { api, type ApiAuth } from '../lib/api';
 import type { Dict, Locale } from '../i18n';
@@ -118,8 +117,7 @@ export function SketchEditor2D({
     if (doc === start.doc) return;
     let outdated = false;
     const draft = { base: start.base, doc };
-    if (!saveDraft(auth, 'sketch', draftKey, draft)) setUnstored(true);
-    else void diskTakes(draft).then((taken) => outdated || setUnstored(!taken));
+    void saveDraft(auth, 'sketch', draftKey, draft).then((taken) => outdated || setUnstored(!taken));
     return () => {
       outdated = true;
     };

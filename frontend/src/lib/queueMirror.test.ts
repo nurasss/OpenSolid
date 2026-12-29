@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { changeOutbox, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './outbox';
-import { copyQueue, diskTakes, queueCopied, restoreQueue, type CopyStore } from './queueMirror';
+import { copyQueue, queueCopied, restoreQueue, type CopyStore } from './queueMirror';
 import type { OutboxEntry } from './types';
 
 const who = { orgId: 'o', userId: 'u' };
@@ -14,7 +14,6 @@ function copy(): CopyStore & { kept: OutboxEntry[] } {
     write: async (entries: OutboxEntry[]) => {
       store.kept = entries;
     },
-    probe: async () => {},
   };
   return store;
 }
@@ -56,7 +55,6 @@ describe('a copy the disk did not take (SLD-DISK-FULL)', () => {
   it('is not reported as saved, and the next good write is', async () => {
     copyQueue([], { ...copy(), write: full });
     expect(await queueCopied()).toBe(false);
-    expect(await diskTakes('draft', { ...copy(), probe: full })).toBe(false);
     copyQueue([], copy());
     expect(await queueCopied()).toBe(true);
   });
