@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 
 from app.cad.sandbox_parser import SandboxError, SandboxTimeout
 
@@ -146,6 +146,18 @@ def register_exception_handlers(app: FastAPI) -> None:
             title="Request validation failed",
             detail=str(exc.errors()[:3]),
             allowed_action="Correct the invalid fields or units and resubmit.",
+            trace_id=get_trace_id(request),
+        )
+
+    @app.exception_handler(DataError)
+    async def _handle_unstorable(request: Request, exc: DataError) -> JSONResponse:
+        # PostgreSQL refuses what a column cannot hold (a text that is too long); SQLite would store it
+        return problem_response(
+            status=422,
+            code="INVALID_VALUE",
+            title="A value cannot be stored",
+            detail="A text or a number of the request is too long for its field. Nothing was written.",
+            allowed_action="Shorten the value and send the request again.",
             trace_id=get_trace_id(request),
         )
 

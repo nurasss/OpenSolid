@@ -58,10 +58,11 @@ def _asm_status(c: Any, *path: str) -> None:
 
 
 def _dump() -> dict[str, list[dict[str, Any]]]:
-    """The whole database, so that no stray record of a refused request goes unnoticed."""
+    """The whole database, so that no stray record of a refused request goes unnoticed. The one record that belongs
+    to a refusal is the `denied` line of the audit log (SLD-AUDIT-DENIED)."""
     with db_sess.engine.connect() as conn:
         return {
-            t.name: sorted((dict(r) for r in conn.execute(t.select()).mappings()), key=repr)
+            t.name: sorted((dict(r) for r in conn.execute(t.select()).mappings() if r.get("outcome") != "denied"), key=repr)
             for t in db_sess.Base.metadata.sorted_tables
         }
 

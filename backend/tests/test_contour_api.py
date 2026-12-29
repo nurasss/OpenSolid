@@ -28,12 +28,13 @@ UNREADABLE = [
 ]
 NO_CONTOUR = [
     {"featureId": "base", "localKey": "nope"}, {"featureId": "base", "localKey": "e_0", "entityType": "edge"},
-    {"featureId": "h", "localKey": "curved"}, {"featureId": "base", "localKey": "top"}, {"featureId": "x" * 3000, "localKey": "\x00верх"},
+    {"featureId": "h", "localKey": "curved"}, {"featureId": "base", "localKey": "top"}, {"featureId": "x" * 3000, "localKey": "верх"},
 ]
 
 
 @pytest.mark.parametrize(("ref", "code"), [
     *((ref, "INVALID_SCHEMA") for ref in (*UNREADABLE, {"featureId": "base", "localKey": "top", "evidence": {}})),
+    ({"featureId": "x", "localKey": "\x00"}, "INVALID_SCHEMA"),
     *((ref, "NON_PLANAR_FACE") for ref in NO_CONTOUR),  # base:face:top is split by the slot
 ])
 def test_an_unusable_face_ref_confirms_nothing(bench: Bench, ref: Any, code: str) -> None:

@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core import request_json as rj
 from app.core.audit import log_audit
 from app.core.errors import ProblemError
 from app.core.security import Principal, require_permission
@@ -94,7 +95,7 @@ def _validate_envelope_and_route(
             DiagnosticQuarantine(
                 org_id=principal.org_id,
                 trace_id=principal.trace_id,
-                reason=f"UNKNOWN_SCHEMA_VERSION:{schema_ver}",
+                reason=f"UNKNOWN_SCHEMA_VERSION:{schema_ver}"[:255],
                 raw_envelope=envelope,
             )
         )
@@ -128,13 +129,18 @@ def _validate_envelope_and_route(
             trace_id=principal.trace_id,
         )
 
+    for field, size in (("eventId", 128), ("operationId", 128), ("projectId", 64), ("target", 32), ("kind", 64)):
+        rj.text(envelope[field], field, size)
+    rj.text(src["app"], "source.app", 32)
+    rj.text(src["artifactId"], "source.artifactId", 128)
+
     route_key = (str(src["app"]), str(envelope["target"]), str(envelope["kind"]))
     if route_key not in ROUTE_REGISTRY:
         db.add(
             DiagnosticQuarantine(
                 org_id=principal.org_id,
                 trace_id=principal.trace_id,
-                reason=f"UNKNOWN_ROUTE:{route_key}",
+                reason=f"UNKNOWN_ROUTE:{route_key}"[:255],
                 raw_envelope=envelope,
             )
         )
@@ -153,6 +159,15 @@ def _validate_envelope_and_route(
     return route_id, semantics, occurred_at
 
 
+def _check_loop(loop: Any, where: str) -> None:
+    for i, pt in enumerate(rj.items(loop, where)):
+        pair = [pt.get("x"), pt.get("y")] if isinstance(pt, dict) else pt
+        if not isinstance(pair, list) or len(pair) < 2:
+            raise rj.invalid(f"{where}[{i}]", "a point as [x, y] is expected")
+        for v in pair[:2]:
+            rj.number(v, f"{where}[{i}]")
+
+
 def _normalize_route_payload(
     route_id: str,
     payload: dict[str, Any],
@@ -167,8 +182,10 @@ def _normalize_route_payload(
         for req in ("parameter", "value", "unit"):
             if req not in payload:
                 raise ProblemError(422, "INVALID_SCHEMA", "Invalid X26 payload", f"Missing '{req}'.", "Provide parameter, value, unit.", trace_id=trace_id)
+        rj.text(payload["parameter"], "payload.parameter")
+        rj.text(payload.get("targetArtifactId"), "payload.targetArtifactId", 64, optional=True)
         try:
-            mm_val = to_mm(float(payload["value"]), str(payload["unit"]))
+            mm_val = to_mm(rj.number(payload["value"], "payload.value"), str(rj.text(payload["unit"], "payload.unit", 16)))
         except (UnitError, ValueError) as exc:
             raise ProblemError(422, "INVALID_UNIT", "Unsupported parameter unit", str(exc), "Use mm, cm, m, or in.", trace_id=trace_id) from exc
         if mm_val <= 0:
@@ -184,6 +201,13 @@ def _normalize_route_payload(
         for req in ("surfaceAreaMm2", "volumeMm3", "materialCode", "bodyVersion"):
             if req not in payload:
                 raise ProblemError(422, "INVALID_SCHEMA", "Invalid X27 payload", f"Missing '{req}'.", "Provide surfaceAreaMm2, volumeMm3, materialCode, bodyVersion.", trace_id=trace_id)
+        for req in ("surfaceAreaMm2", "volumeMm3"):
+            rj.number(payload[req], f"payload.{req}", above=0)
+        rj.text(payload["materialCode"], "payload.materialCode", 64)
+        if not isinstance(payload["bodyVersion"], str):
+            rj.whole(payload["bodyVersion"], "payload.bodyVersion")
+        else:
+            rj.text(payload["bodyVersion"], "payload.bodyVersion")
         # Guard against auto-update feedback loop!
         if payload.get("autoFeedbackLoop") is True:
             raise ProblemError(
@@ -201,6 +225,10 @@ def _normalize_route_payload(
         for req in ("outerLoop", "innerLoops", "thicknessMm"):
             if req not in payload:
                 raise ProblemError(422, "INVALID_SCHEMA", "Invalid X32 payload", f"Missing '{req}'.", "Provide outerLoop, innerLoops, thicknessMm.", trace_id=trace_id)
+        rj.number(payload["thicknessMm"], "payload.thicknessMm", above=0)
+        _check_loop(payload["outerLoop"], "payload.outerLoop")
+        for i, loop in enumerate(rj.items(payload["innerLoops"], "payload.innerLoops")):
+            _check_loop(loop, f"payload.innerLoops[{i}]")
         if not payload.get("isPlanar", True):
             raise ProblemError(
                 422,
@@ -221,6 +249,16 @@ def _normalize_route_payload(
         for req in ("views", "scale", "edgeRefs"):
             if req not in payload:
                 raise ProblemError(422, "INVALID_SCHEMA", "Invalid X33 payload", f"Missing '{req}'.", "Provide views, scale, edgeRefs.", trace_id=trace_id)
+        for i, view in enumerate(rj.items(payload["views"], "payload.views", minimum=1)):
+            if not isinstance(view, dict):
+                rj.text(view, f"payload.views[{i}]")
+        if not isinstance(payload["scale"], str):
+            rj.number(payload["scale"], "payload.scale", above=0)
+        else:
+            rj.text(payload["scale"], "payload.scale", 32)
+        for i, ref in enumerate(rj.items(payload["edgeRefs"], "payload.edgeRefs")):
+            if not isinstance(ref, dict):
+                rj.text(ref, f"payload.edgeRefs[{i}]", 512)
         missing_refs = [r for r in payload.get("edgeRefs", []) if isinstance(r, dict) and r.get("status") in ("DELETED", "SPLIT", "MISSING")]
         return {
             **payload,
@@ -232,7 +270,15 @@ def _normalize_route_payload(
         # AssemblyBOM: OpenSolid -> OpenERP (Request)
         if "lines" not in payload or not isinstance(payload["lines"], list):
             raise ProblemError(422, "INVALID_SCHEMA", "Invalid X34 payload", "Missing 'lines' array.", "Provide grouped BOM lines.", trace_id=trace_id)
-        total_qty = sum(int(ln.get("quantity", 0)) for ln in payload["lines"])
+        total_qty = 0
+        for i, line in enumerate(rj.items(payload["lines"], "payload.lines", minimum=1)):
+            at = f"payload.lines[{i}]"
+            rj.record(line, at)
+            rj.text(line.get("article"), f"{at}.article")
+            rj.text(line.get("materialCode"), f"{at}.materialCode", 64, optional=True)
+            if line.get("partRev") is not None:
+                rj.whole(line["partRev"], f"{at}.partRev")
+            total_qty += rj.whole(line.get("quantity"), f"{at}.quantity")
         return {**payload, "totalQuantity": total_qty}
 
     return payload
@@ -522,11 +568,13 @@ def propose_transfer(
         )
     is_stale = target_art is not None and src_rev < target_art.current_rev
 
+    norm_payload = _normalize_route_payload(route_id, envelope["payload"], principal.trace_id)
+
     # For X32 release: strictly verify contour confirmation AND exact loops/thickness/units match!
     if route_id == "X32" and target_art is not None:
         _validate_x32_against_confirmed_body(db, target_art, src_rev, envelope["payload"], principal.trace_id)
-
-    norm_payload = _normalize_route_payload(route_id, envelope["payload"], principal.trace_id)
+    if route_id == "X32":
+        rj.items(norm_payload["outerLoop"], "payload.outerLoop", minimum=1)
 
     if route_id == "X26":
         project_id = str(envelope["projectId"])
@@ -674,7 +722,8 @@ def accept_transfer(
     if tr.route_id == "X26":
         result_ref["proposedValueMm"] = tr.payload.get("proposedValueMm")
         result_ref["parameter"] = tr.payload.get("parameter")
-        result_ref["draftCreated"] = True
+        # Which dimension of the part it is, the message does not say: a person enters the value, nothing is changed
+        result_ref.update(applied=False, draftCreated=False, manualEntryRequired=True)
     elif tr.route_id == "X27":
         result_ref["pinnedBodyVersion"] = tr.payload.get("bodyVersion")
     elif tr.route_id == "X32":

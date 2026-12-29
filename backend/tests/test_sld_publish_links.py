@@ -104,7 +104,10 @@ def _dump() -> dict[str, list[str]]:
     """The whole database as raw values, so that damaged JSON can be compared too."""
     with db_sess.engine.connect() as conn:
         return {
-            t.name: sorted(repr(tuple(r)) for r in conn.execute(text(f"SELECT * FROM {t.name}")))
+            # A refusal for lack of rights is itself recorded (SLD-AUDIT-DENIED) and is not a change
+            t.name: sorted(
+                repr(tuple(r)) for r in conn.execute(text(f"SELECT * FROM {t.name}")) if getattr(r, "outcome", "") != "denied"
+            )
             for t in db_sess.Base.metadata.sorted_tables
         }
 

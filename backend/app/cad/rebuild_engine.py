@@ -67,11 +67,18 @@ class Feature:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Feature:
         try:
+            parents, sketch = data.get("parentIds") or [], data.get("sketchId")
+            if not (isinstance(data["featureId"], str) and data["featureId"] and isinstance(data["kind"], str)):
+                raise TypeError
+            if not (isinstance(parents, list) and all(isinstance(p, str) for p in parents)):
+                raise TypeError
+            if not (sketch is None or isinstance(sketch, str)) or not isinstance(data.get("parameters", {}), dict):
+                raise TypeError
             return cls(
-                feature_id=str(data["featureId"]),
-                kind=data["kind"],
-                parent_ids=list(data.get("parentIds", [])),
-                sketch_id=data.get("sketchId"),
+                feature_id=data["featureId"],
+                kind=data["kind"],  # type: ignore[arg-type]
+                parent_ids=list(parents),
+                sketch_id=sketch,
                 parameters=_without_evidence(copy.deepcopy(data.get("parameters", {}))),
                 unit=str(data.get("unit", "mm")),
                 result_body_id=data.get("resultBodyId"),
@@ -80,7 +87,7 @@ class Feature:
             )
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             name = data.get("featureId") if isinstance(data, dict) else None
-            raise FeatureError("INVALID_FEATURE", str(name or "?"), "featureId, kind and an object of parameters are required.") from exc
+            raise FeatureError("INVALID_FEATURE", str(name or "?"), "featureId and kind as text, parentIds as a list of texts and an object of parameters are required.") from exc
 
 
 @dataclass
@@ -121,14 +128,12 @@ def topological_sort_features(features: list[Feature]) -> list[Feature]:
         if st == 2:
             return
         if st == 1:
-            raise ValueError(f"Cyclic dependency detected involving feature '{fid}'.")
+            raise FeatureError("INVALID_FEATURE", fid, "it depends on itself through its parents.")
         visited[fid] = 1
         feat = by_id[fid]
         for pid in feat.parent_ids:
             if pid not in by_id:
-                raise ValueError(
-                    f"Feature '{fid}' references missing parent feature '{pid}' in the same branch."
-                )
+                raise FeatureError("INVALID_FEATURE", fid, f"its parent feature '{pid[:64]}' is not in the part.")
             visit(pid)
         visited[fid] = 2
         order.append(feat)

@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Reques
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -65,6 +65,7 @@ from app.cad.sketch_solver import (
     solve_sketch,
 )
 from app.cad.topo_naming import TopoRef
+from app.core import request_json as rj
 from app.core.audit import list_audit_logs, log_audit
 from app.core.errors import ProblemError, get_trace_id, problem_response, register_exception_handlers
 from app.core.idempotency import (
@@ -101,6 +102,8 @@ from app.db.models import (
 )
 from app.db.session import Base, get_db
 from app.services.mate_service import MateResolver, has_face_mates, invalid_mate
+from app.services.package_format import PackageError
+from app.services.package_import import FOREIGN, import_project_package
 from app.services.revision_service import (
     IMMUTABLE_STATUSES,
     ConcurrentWriteError,
@@ -121,8 +124,6 @@ from app.services.revision_service import (
     transition_revision_status,
     unpublish_artifact,
 )
-from app.services.package_format import PackageError
-from app.services.package_import import FOREIGN, import_project_package
 from app.services.seed_service import seed_demo_project
 from app.services.storage_service import (
     export_project_package,
@@ -161,6 +162,8 @@ app = FastAPI(
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
+
+app.router.route_class = rj.StrictRoute
 
 # Largest file the parsers accept; checked again while the request body is received.
 MAX_UPLOAD_BYTES = MAX_FILE_BYTES
@@ -302,6 +305,38 @@ def _get_latest_revision(db: Session, art: Artifact, rev: int | None = None) -> 
     return row
 
 
+def _readable_revision(db: Session, principal: Principal, art: Artifact, rev: int | None = None) -> Revision:
+    """The asked revision, or the latest one this role may see: without `read_draft` only what was published (AUTH-02).
+
+    Every answer that shows geometry, history or structure of an object has to take its revision from here.
+    """
+    if principal.has_perm("read_draft"):
+        return _get_latest_revision(db, art, rev=rev)
+    require_permission(principal, "read_published")
+    if rev is None:
+        rev = db.execute(
+            select(func.max(Revision.rev)).where(Revision.artifact_id == art.artifact_id, Revision.status == "published")
+        ).scalar_one()
+    row = _get_latest_revision(db, art, rev=rev) if rev is not None else None
+    if row is None or row.status != "published":
+        require_permission(principal, "read_draft")  # refuses and says which permission is missing
+    assert row is not None
+    return row
+
+
+def _refuse_blocked_export(principal: Principal, rev_row: Revision, rep: RebuildReport) -> None:
+    """The last valid body lacks the broken operation: a file of it would pass for the part (D12)."""
+    if rev_row.release_blocked or rep.release_blocked or not rep.ok:
+        raise ProblemError(
+            409,
+            "RELEASE_BLOCKED",
+            "The part cannot be exported while it is broken",
+            "An operation of the part is not built. The file would hold the previous body without it.",
+            "Rebind or correct the operation, rebuild the part and export it again.",
+            trace_id=principal.trace_id,
+        )
+
+
 def _rebuild_from_snapshot(
     artifact_id: str,
     snapshot: dict[str, Any],
@@ -368,6 +403,8 @@ def _parse_preconditions(
         if reject_empty_rev and raw_rev == "":
             raise ValueError("The revision tag is empty.")
         expected_rev = parse_if_match_rev(str(raw_rev)) if raw_rev is not None else None
+        if expected_rev is not None and abs(expected_rev) > rj.MAX_REV:
+            raise ValueError("The revision number is too large.")
     except ValueError as exc:
         raise ProblemError(
             422,
@@ -380,6 +417,8 @@ def _parse_preconditions(
     raw_ver = x_snapshot_version if x_snapshot_version is not None else payload.get("expectedSnapshotVersion")
     try:
         expected_ver = int(str(raw_ver).strip('"')) if raw_ver is not None else None
+        if expected_ver is not None and abs(expected_ver) > rj.MAX_REV:
+            raise ValueError("The snapshot version is too large.")
     except ValueError as exc:
         raise ProblemError(
             422,
@@ -543,6 +582,15 @@ def _serialize_artifact(art: Artifact, rev_row: Revision | None = None) -> dict[
     return out
 
 
+def _as_published(data: dict[str, Any], rev_row: Revision) -> dict[str, Any]:
+    """For a role without drafts the published revision is the current one; a newer draft is not mentioned."""
+    if data["currentRev"] != rev_row.rev:
+        for key in ("confirmedContourHash", "confirmedContourFaceRef", "confirmedContourData", "staleReason"):
+            data[key] = None
+        data["currentRev"], data["isStale"] = rev_row.rev, False
+    return data
+
+
 # ---------------- Health & Auth Session ----------------
 @app.get("/healthz")
 @app.get("/v1/health")
@@ -654,6 +702,8 @@ def api_create_project(
     unit = str(payload.get("defaultUnit", "mm")).strip().lower()
     if unit not in ("mm", "cm", "m", "in"):
         raise ProblemError(422, "INVALID_UNIT", "Unsupported unit", f"Unit '{unit}' not supported.", "Use mm, cm, m, or in.", trace_id=principal.trace_id)
+    rj.text(name, "name", 255)
+    rj.text(pid, "projectId", 64)
     if db.get(Project, pid) is not None:
         raise ProblemError(409, "PROJECT_EXISTS", "Project ID already exists", f"Project '{pid}' already exists.", "Choose a unique projectId.", trace_id=principal.trace_id)
     proj = Project(
@@ -696,12 +746,16 @@ def api_create_artifact(
     if kind not in ("part", "assembly", "sketch", "bom"):
         raise ProblemError(422, "INVALID_KIND", "Unsupported artifact kind", f"Kind '{kind}' invalid.", "Use part, assembly, sketch, or bom.", trace_id=principal.trace_id)
     aid = str(payload.get("artifactId") or f"{kind}_{uuid.uuid4().hex[:8]}").strip()
+    rj.text(aid, "artifactId", 64)
     if db.get(Artifact, aid) is not None:
         raise ProblemError(409, "ARTIFACT_EXISTS", "Artifact ID exists", f"Artifact '{aid}' already exists.", "Choose a unique artifactId.", trace_id=principal.trace_id)
     title = str(payload.get("title", "")).strip() or f"New {kind}"
     article = str(payload.get("article", "")).strip() or aid.upper()
     material = str(payload.get("materialCode", "STEEL_S235")).strip().upper()
-    snapshot = dict(payload.get("snapshot") or ({"features": [], "sketches": {}} if kind == "part" else {"occurrences": [], "mates": []}))
+    for value, field, size in ((title, "title", 255), (article, "article", 128), (material, "materialCode", 64)):
+        rj.text(value, field, size)
+    empty: dict[str, Any] = {"features": [], "sketches": {}} if kind == "part" else {"occurrences": [], "mates": []}
+    snapshot = dict(rj.check_snapshot(kind, payload.get("snapshot") or empty))
     metrics: dict[str, Any] = {}
     ghash: str | None = None
     release_blocked = False
@@ -769,7 +823,11 @@ def list_project_artifacts(
     ).scalars().all()
     out: list[dict[str, Any]] = []
     for a in rows:
-        if not principal.has_perm("read_draft") and a.status != "published":
+        if not principal.has_perm("read_draft"):
+            try:
+                out.append(_as_published(_serialize_artifact(a, shown := _readable_revision(db, principal, a)), shown))
+            except ProblemError:
+                pass  # nothing of it was ever published
             continue
         rev = db.execute(
             select(Revision).where(Revision.artifact_id == a.artifact_id, Revision.rev == a.current_rev)
@@ -785,6 +843,7 @@ def api_export_package(
     db: Session = Depends(get_db),
 ) -> Response:
     require_permission(principal, "export")
+    require_permission(principal, "read_draft")  # a package holds every revision of the project
     with tempfile.TemporaryDirectory() as tmp:
         out_zip = Path(tmp) / f"{project_id}.opensolid.zip"
         export_project_package(db, principal.org_id, project_id, out_zip)
@@ -858,17 +917,15 @@ async def api_import_package(
 @app.get("/v1/artifacts/{artifact_id}")
 def get_artifact(
     artifact_id: str,
-    rev: int | None = Query(default=None),
+    rev: int | None = Query(default=None, ge=1, le=rj.MAX_REV),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    if art.status != "published":
-        require_permission(principal, "read_draft")
-    else:
-        require_permission(principal, "read_published")
-    rev_row = _get_latest_revision(db, art, rev=rev)
+    rev_row = _readable_revision(db, principal, art, rev=rev)
     data = _serialize_artifact(art, rev_row)
+    if not principal.has_perm("read_draft"):
+        data = _as_published(data, rev_row)
     if art.kind == "part" and rev_row.snapshot.get("features"):
         rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
         data["rebuild"] = rep.to_dict()
@@ -896,6 +953,9 @@ def list_revisions(
     rows = db.execute(
         select(Revision).where(Revision.artifact_id == art.artifact_id).order_by(Revision.rev.desc())
     ).scalars().all()
+    if not principal.has_perm("read_draft"):
+        _readable_revision(db, principal, art)
+        rows = [r for r in rows if r.status == "published"]
     return [
         {
             "artifactId": r.artifact_id,
@@ -936,6 +996,9 @@ def create_revision(
     # 1. Auth & scope check FIRST
     require_permission(principal, "edit")
     art = _get_artifact_or_404(db, principal, artifact_id)
+
+    rj.check_snapshot(art.kind, payload.get("snapshot", {}))
+    rj.record(payload.get("metrics", {}), "metrics")
 
     # 2. Idempotency check BEFORE If-Match
     scope = f"POST:/v1/artifacts/{artifact_id}/revisions"
@@ -1029,25 +1092,61 @@ def create_revision(
 
 
 # ---------------- Sketch Solve ----------------
+def _read_sketch(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Point2D], dict[str, Line2D], dict[str, Circle2D], list[SketchConstraint]]:
+    def group(key: str) -> dict[str, dict[str, Any]]:
+        return {k: rj.record(v, f"{key}.{k}") for k, v in rj.record(payload.get(key, {}), key).items()}
+
+    pts, lns, circs = {}, {}, {}
+    for k, v in group("points").items():
+        pts[k] = Point2D(
+            id=str(rj.text(v.get("id", k), f"points.{k}.id")), x=rj.number(v.get("x"), f"points.{k}.x"),
+            y=rj.number(v.get("y"), f"points.{k}.y"), fixed=v.get("fixed") is True,
+        )
+
+    def point(v: dict[str, Any], key: str, where: str) -> str:
+        if not isinstance(v.get(key), str) or v[key] not in pts:
+            raise rj.invalid(f"{where}.{key}", "the id of a point of this sketch is expected")
+        return v[key]
+
+    for k, v in group("lines").items():
+        at = f"lines.{k}"
+        lns[k] = Line2D(id=str(rj.text(v.get("id", k), f"{at}.id")), p1=point(v, "p1", at), p2=point(v, "p2", at))
+    for k, v in group("circles").items():
+        at = f"circles.{k}"
+        circs[k] = Circle2D(
+            id=str(rj.text(v.get("id", k), f"{at}.id")), center=point(v, "center", at),
+            radius=rj.number(v.get("radius"), f"{at}.radius", above=0),
+        )
+    cons = []
+    for i, c in enumerate(rj.items(payload.get("constraints", []), "constraints")):
+        at = f"constraints[{i}]"
+        rj.record(c, at)
+        ids = rj.items(c.get("entityIds"), f"{at}.entityIds", minimum=1)
+        for e in ids:
+            if not isinstance(e, str) or not (e in pts or e in lns or e in circs):
+                raise rj.invalid(f"{at}.entityIds", "ids of points, lines and circles of this sketch are expected")
+        value = c.get("value")
+        cons.append(
+            SketchConstraint(
+                id=str(rj.text(c.get("id"), f"{at}.id")),
+                kind=rj.text(c.get("kind"), f"{at}.kind"),  # type: ignore[arg-type]
+                entity_ids=ids,
+                value=None if value is None else rj.number(value, f"{at}.value"),
+                unit=str(rj.text(c.get("unit") or "mm", f"{at}.unit", 16)),
+            )
+        )
+    return pts, lns, circs, cons
+
+
 @app.post("/v1/sketches/solve")
 def api_solve_sketch(
     payload: dict[str, Any],
     principal: Principal = Depends(get_principal),
 ) -> dict[str, Any]:
     require_permission(principal, "read_draft")
-    pts = {k: Point2D(**v) for k, v in payload.get("points", {}).items()}
-    lns = {k: Line2D(**v) for k, v in payload.get("lines", {}).items()}
-    circs = {k: Circle2D(**v) for k, v in payload.get("circles", {}).items()}
-    cons = [
-        SketchConstraint(
-            id=c["id"],
-            kind=c["kind"],
-            entity_ids=c["entityIds"],
-            value=c.get("value"),
-            unit=c.get("unit", "mm"),
-        )
-        for c in payload.get("constraints", [])
-    ]
+    pts, lns, circs, cons = _read_sketch(payload)
     doc = SketchDocument(
         id=str(payload.get("id", "sk_live")),
         points=pts,
@@ -1056,7 +1155,11 @@ def api_solve_sketch(
         constraints=cons,
         last_valid_snapshot=payload.get("lastValidSnapshot"),
     )
-    res = solve_sketch(doc)
+    try:
+        res = solve_sketch(doc)
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError) as exc:
+        # The constraints name something that is not in the sketch or not of the right kind
+        raise rj.invalid("constraints", f"the sketch cannot be read ({type(exc).__name__}: {str(exc)[:80]})") from exc
     out = res.to_dict()
     out["profiles"] = extract_closed_profiles(doc) if res.status != "CONFLICT" else []
     return out
@@ -1076,6 +1179,7 @@ def api_rebuild_part(
     require_permission(principal, "edit")
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art)
+    rj.check_snapshot("part", {"features": payload.get("features", [])}, "request")
     raw_features = payload.get("features", rev_row.snapshot.get("features", []))
     preview_only = bool(payload.get("preview", False))
 
@@ -1223,6 +1327,14 @@ def api_rebind_part(
     cache_key = (art.artifact_id, rev_row.rev)
     cache = _private_cache(cache_key)
     rep = rebind_feature_reference(feats, feature_id, new_face_ref, cache=cache)
+    still = next((d for d in rep.diagnostics if d.get("featureId") == feature_id), None)
+    if feature_id in rep.broken_feature_ids and still is not None and still.get("code") == "BROKEN_REF":
+        # Writing it would replace the list of candidates by a name that leads nowhere
+        raise ProblemError(
+            422, "FACE_NOT_FOUND", "The selected face does not exist",
+            f"The part has no face '{str(new_face_ref.get('canonical', ''))[:120]}'. Nothing was changed.",
+            "Select one of the offered faces.", trace_id=principal.trace_id,
+        )
 
     snap = dict(rev_row.snapshot)
     snap["features"] = [f.to_dict() for f in feats]
@@ -1337,13 +1449,13 @@ def _face_problem(principal: Principal, exc: KernelError) -> ProblemError:
 def api_get_face_loops(
     artifact_id: str,
     face_ref: str | None = Query(default=None),
-    rev: int | None = Query(default=None),
+    rev: int | None = Query(default=None, ge=1, le=rj.MAX_REV),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return exact OCCT planar face loops & thickness for UI previews and X32 transfers."""
     art = _get_artifact_or_404(db, principal, artifact_id)
-    rev_row = _get_latest_revision(db, art, rev=rev)
+    rev_row = _readable_revision(db, principal, art, rev=rev)
     rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No valid solid body", "Build part first.", "Rebuild.", trace_id=principal.trace_id)
@@ -1436,16 +1548,17 @@ def api_export_part(
     artifact_id: str,
     fmt: str,
     face_ref: str | None = Query(default=None),
-    rev: int | None = Query(default=None),
+    rev: int | None = Query(default=None, ge=1, le=rj.MAX_REV),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> Response:
     require_permission(principal, "export")
     art = _get_artifact_or_404(db, principal, artifact_id)
-    rev_row = _get_latest_revision(db, art, rev=rev)
+    rev_row = _readable_revision(db, principal, art, rev=rev)
     rep = _rebuild_from_snapshot(art.artifact_id, rev_row.snapshot, rev=rev_row.rev, version=snapshot_version_of(art))
     if rep.body is None:
         raise ProblemError(422, "NO_BODY", "No body to export", "Rebuild part first.", "Fix geometry.", trace_id=principal.trace_id)
+    _refuse_blocked_export(principal, rev_row, rep)
 
     fmt_low = fmt.lower()
     face_headers: dict[str, str] = {}
@@ -1501,7 +1614,7 @@ def api_export_part(
         content=data,
         media_type=media,
         headers={
-            "Content-Disposition": f'attachment; filename="{art.artifact_id}_r{art.current_rev}.{ext}"',
+            "Content-Disposition": f'attachment; filename="{art.artifact_id}_r{rev_row.rev}.{ext}"',
             "X-Content-SHA256": blob_info["sha256"],
             **face_headers,
         },
@@ -1553,7 +1666,7 @@ def _load_part_revision_or_404(
             "Pin occurrence to an existing revision or create the missing revision first.",
             trace_id=principal.trace_id,
         )
-    return part_art, rev_row
+    return part_art, _readable_revision(db, principal, part_art, rev=part_rev)
 
 
 @app.get("/v1/assemblies/{artifact_id}/bom")
@@ -1563,14 +1676,14 @@ def api_get_bom(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    rev_row = _get_latest_revision(db, art)
+    rev_row = _readable_revision(db, principal, art)
     occs = [
         Occurrence(
             occurrence_id=o["occurrenceId"],
             part_id=o["partId"],
             part_rev=int(o["partRev"]),
-            article=o["article"],
-            material_code=o.get("materialCode", "STEEL_S235"),
+            article=o.get("article") or o["partId"],
+            material_code=o.get("materialCode") or "STEEL_S235",
             visible=bool(o.get("visible", True)),
             grounded=bool(o.get("grounded", False)),
             transform=RigidTransform.from_dict(o.get("transform")),
@@ -1595,7 +1708,7 @@ def api_get_bom(
     lines = compute_bom(occs, part_vols)
     return {
         "artifactId": art.artifact_id,
-        "rev": art.current_rev,
+        "rev": rev_row.rev,
         "lines": [ln.to_dict() for ln in lines],
         "totalInstances": len(occs),
         "visibilityAffectsBom": False,
@@ -1633,6 +1746,7 @@ def api_add_occurrence(
         )
     part_rev = _part_rev(payload.get("partRev", 1), principal)
     part_art, _ = _load_part_revision_or_404(db, principal, part_id, part_rev)
+    rj.check_transform(payload.get("transform"), "transform")
     snap = dict(rev_row.snapshot)
     occs = list(snap.get("occurrences", []))
     occ_id = str(payload.get("occurrenceId") or f"occ_{len(occs) + 1}_{uuid.uuid4().hex[:4]}")
@@ -1670,6 +1784,7 @@ def api_update_occurrence(
     art = _get_artifact_or_404(db, principal, artifact_id)
     rev_row = _get_latest_revision(db, art)
     _ensure_rev_immutable_guard(art, rev_row, principal.trace_id, "update_occurrence")
+    rj.check_transform(payload.get("transform"), "transform")
     snap = dict(rev_row.snapshot)
     occs = [dict(o) for o in snap.get("occurrences", [])]
     found = next((o for o in occs if o["occurrenceId"] == occ_id), None)
@@ -1705,14 +1820,16 @@ def api_solve_assembly(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
+    _readable_revision(db, principal, art)
     snapshot = {k: payload.get(k) or [] for k in ("occurrences", "mates")}
+    rj.check_occurrences(snapshot["occurrences"])
     try:
         occs = [
             Occurrence(
                 occurrence_id=str(o["occurrenceId"]),
                 part_id=o["partId"],
                 part_rev=int(o["partRev"]),
-                article=o["article"],
+                article=o.get("article") or o["partId"],
                 material_code=o.get("materialCode", "STEEL_S235"),
                 visible=bool(o.get("visible", True)),
                 grounded=bool(o.get("grounded", False)),
@@ -1729,6 +1846,8 @@ def api_solve_assembly(
             raise TypeError("mates is a list")
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         raise invalid_mate(principal, f"{type(exc).__name__}: {exc}") from exc
+    for o in occs:  # may this role see the parts at all, before any answer speaks about their faces
+        _load_part_revision_or_404(db, principal, o.part_id, o.part_rev)
     # Every face is proven before anything is solved
     mates = _mate_resolver(db, principal, art).solver_mates(snapshot)
     # Load bodies strictly keyed by (partId, partRev) — NEVER substitute latest revision or dummy box!
@@ -1771,10 +1890,17 @@ def api_section_assembly(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
-    rev_row = _get_latest_revision(db, art)
-    occs_raw = payload.get("occurrences", rev_row.snapshot.get("occurrences", []))
+    rev_row = _readable_revision(db, principal, art)
+    occs_raw = rj.check_occurrences(payload.get("occurrences", rev_row.snapshot.get("occurrences", [])))
     plane_origin = payload.get("planeOrigin", [0.0, 0.0, 5.0])
     plane_normal = payload.get("planeNormal", [0.0, 0.0, 1.0])
+    for vector, name in ((plane_origin, "planeOrigin"), (plane_normal, "planeNormal")):
+        if len(rj.items(vector, name)) != 3:
+            raise rj.invalid(name, "three numbers are expected")
+        for v in vector:
+            rj.number(v, name)
+    if not any(plane_normal):
+        raise rj.invalid("planeNormal", "a direction that is not zero is expected")
 
     # Build cached tessellation strictly keyed by (partId, partRev)!
     meshes: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
@@ -1824,6 +1950,8 @@ def api_list_transfers(
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
+    if not principal.has_perm("read_draft"):  # proposals carry contours, sizes and lists of drafts
+        return []
     stmt = select(Transfer).where(Transfer.org_id == principal.org_id)
     if project_id:
         stmt = stmt.where(Transfer.project_id == project_id)
@@ -1883,7 +2011,8 @@ def api_get_operation(
         "kind": op.kind,
         "status": op.status,
         "progressPct": op.progress_pct,
-        "result": op.result,
+        # Who may not read drafts any more still learns how the operation ended, not what it made
+        "result": op.result if principal.has_perm("read_draft") else None,
         "error": op.error,
         "cancelRequested": op.cancel_requested,
     }
@@ -1925,7 +2054,8 @@ def api_transition_status(
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
     try:
-        res = transition_revision_status(db, principal, art, str(payload["targetStatus"]), payload.get("reason"))
+        res = transition_revision_status(db, principal, art, str(rj.text(payload.get("targetStatus"), "targetStatus", 32)),
+                                         rj.text(payload.get("reason") or None, "reason", 4096, optional=True))
     except ConcurrentWriteError as exc:
         db.rollback()
         raise concurrent_write_problem(principal, artifact_id) from exc
@@ -1961,12 +2091,13 @@ def api_unpublish(
 @app.get("/v1/artifacts/{artifact_id}/impact")
 def api_impact_preview(
     artifact_id: str,
-    base_rev: int = Query(...),
-    new_rev: int = Query(...),
+    base_rev: int = Query(..., ge=1, le=rj.MAX_REV),
+    new_rev: int = Query(..., ge=1, le=rj.MAX_REV),
     principal: Principal = Depends(get_principal),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     _get_artifact_or_404(db, principal, artifact_id)
+    require_permission(principal, "read_draft")
     return build_impact_preview(db, principal.org_id, artifact_id, base_rev, new_rev)
 
 
@@ -1979,7 +2110,8 @@ def api_impact_decide(
 ) -> dict[str, Any]:
     art = _get_artifact_or_404(db, principal, artifact_id)
     try:
-        res = apply_impact_decision(db, principal, art, str(payload["decision"]), payload.get("reason"))
+        res = apply_impact_decision(db, principal, art, str(rj.text(payload.get("decision"), "decision", 32)),
+                                    rj.text(payload.get("reason") or None, "reason", 4096, optional=True))
     except ConcurrentWriteError as exc:
         db.rollback()
         raise concurrent_write_problem(principal, artifact_id) from exc
@@ -2018,6 +2150,7 @@ def api_open_conflict(
             "Send the preserved edit and retry.",
             trace_id=principal.trace_id,
         )
+    rj.check_snapshot("part", {"features": payload.get("features") or []}, "request")
     base_rev, base_ver = _parse_preconditions(
         principal,
         None,
@@ -2051,6 +2184,8 @@ def api_resolve_conflict(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     cfl, ctx, art = load_conflict_for_edit(db, principal, conflict_id)
+    if isinstance(payload.get("mergedSnapshot"), dict):
+        rj.check_snapshot(art.kind, payload["mergedSnapshot"], "mergedSnapshot")
     expected_rev, expected_ver = _parse_preconditions(principal, if_match, x_snapshot_version, payload)
     action = str(payload.get("action", ""))
     scope = f"POST:/v1/conflicts/{conflict_id}/resolve"
@@ -2119,7 +2254,7 @@ def api_add_comment(
         artifact_id=art.artifact_id,
         rev=art.current_rev,
         author_id=principal.user_id,
-        body=str(payload["body"]),
+        body=str(rj.text(payload.get("body"), "body", 65536)),
     )
     db.add(c)
     log_audit(db, principal, "comment.add", "artifact", art.artifact_id, new_rev=art.current_rev)

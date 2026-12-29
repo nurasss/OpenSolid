@@ -196,7 +196,7 @@ def test_edited_evidence_is_refused(bench: Bench) -> None:
 
 @pytest.mark.parametrize("change", [
     {"refA": None}, {"refA": "base:face:top"}, {"refA": {}}, {"refA": {"featureId": "base"}}, {"refA": {"featureId": 1, "localKey": "top"}},
-    {"refA": {"featureId": "base", "localKey": "e_0", "entityType": "edge"}}, {"refA": {"featureId": "\ud800", "localKey": "top"}},
+    {"refA": {"featureId": "base", "localKey": "e_0", "entityType": "edge"}},
     {"refA": {"featureId": "base", "localKey": "top", "canonical": "base:face:bottom"}},
     {"refB": {"point": [0, 0], "axis": [0, 0, 1]}}, {"refB": {"point": [0, 0, 0], "axis": [0, 0, 0]}}, {"refB": {"point": [0, 0, "x"], "axis": [0, 0, 1]}},
     {"occA": "nobody"}, {"occB": None}, {"kind": "glued"}, {"kind": None}, {"mateId": None}, {"parameters": {"offsetMm": "x"}}, {"parameters": [1]},
@@ -206,6 +206,12 @@ def test_unusable_mates_are_a_client_error(bench: Bench, change: dict[str, Any])
     snapshot["mates"][0] |= change
     r = bench.client.post("/v1/assemblies/asm_plates_01/solve", headers={**H, "Content-Type": "application/json"}, content=json.dumps(snapshot))
     assert (r.status_code, r.json()["code"]) == (422, "INVALID_MATE"), r.text
+
+
+def test_a_text_that_cannot_be_stored_is_refused(bench: Bench) -> None:
+    snapshot = bench.snapshot({"featureId": "\ud800", "localKey": "top"}, 1)
+    r = bench.client.post("/v1/assemblies/asm_plates_01/solve", headers={**H, "Content-Type": "application/json"}, content=json.dumps(snapshot))
+    assert (r.status_code, r.json()["code"]) == (422, "INVALID_SCHEMA"), r.text
 
 
 def test_a_missing_part_is_still_reported_as_missing(bench: Bench) -> None:
