@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.2.0~rc5"
+VERSION="1.2.0~rc6"
 PKG="opensolid-desktop"
 OUT="$ROOT_DIR/dist/${PKG}_${VERSION}_amd64.deb"
 STAGE="$(mktemp -d)"

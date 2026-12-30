@@ -4,7 +4,7 @@ Conforms strictly to `PKG-02`, `API-02`, `API-03`, `REV-01`, `SYNC-11`, `SYNC-12
 
 ## Authentication Modes
 - **Local mode (`OPENSOLID_LOCAL_MODE=true`)**: Single-user desktop/offline convenience mode.
-- **Server mode (`OPENSOLID_LOCAL_MODE=false`)**: Strict authentication. Forged client identity/role headers are **ignored**. Clients must call `POST /v1/auth/session` (or receive a signed token from the identity gateway) and pass a valid 5-part HMAC-SHA256 `X-Session-Token` (including expiry). Active DB `Membership` is required (`401 UNAUTHENTICATED` / `403 INVALID_SESSION` / `403 NO_MEMBERSHIP`).
+- **Server mode (`OPENSOLID_LOCAL_MODE=false`, also when the variable is not set)**: Strict authentication. Forged client identity/role headers are **ignored**. Clients must call `POST /v1/auth/session` (or receive a signed token from the identity gateway) and pass a valid 5-part HMAC-SHA256 `X-Session-Token` (including expiry). Active DB `Membership` is required (`401 UNAUTHENTICATED` / `403 INVALID_SESSION` / `403 NO_MEMBERSHIP`).
 
 ## Canonical Envelope (`PKG-02`)
 ```json
@@ -39,7 +39,7 @@ Route key: `(source.app, target, kind)`. Unknown profiles/routes are saved to `d
 - **Reading without `read_draft`** (`reader`, `auditor`): only published revisions, on every address. The latest published revision stays readable under a newer draft and is shown as the current one. `GET /v1/transfers` is empty, a package cannot be exported.
 - A refusal for lack of rights (`403`) is kept in the audit log with `outcome: denied`.
 - `POST /v1/parts/{id}/export/{fmt}` answers `409 RELEASE_BLOCKED` while an operation of the part is not built. `rebind` to a face that does not exist is `422 FACE_NOT_FOUND`; nothing is written.
-- `POST /v1/transfers/{id}/accept` and `/reject`: the first decision stays; the opposite one is `409 INVALID_STATE`, the same one is a replay.
+- `POST /v1/transfers/{id}/accept` and `/reject`: the first decision stays; the opposite one is `409 INVALID_STATE`, the same one is a replay. A waiting proposal whose source object has a newer revision is listed with `isStale: true` and cannot be accepted (`412 STALE_TRANSFER_REVISION`).
 - `GET /v1/parts/{artifact_id}/face-loops` `*` — extracts exact planar outer/inner loops, `thicknessMm`, and `units` from the real OCCT body.
 - Face names (`<featureId>:face:<localKey>`) follow the whole history of the part and do not depend on caches or on intermediate results; they are the same as in v1.0 and v1.1. Builds `1.2.0-rc1`–`rc3` could give a face another name after a restart.
 - `GET /v1/artifacts/{id}` checks that the confirmed face still exists and is the same one (stored loops, or the stored measurements for a v1.0 confirmation). If this cannot be proven, it answers `isStale: true` with `staleReason`; nothing is written. The project list shows the stored flag only.

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "OpenSolid-1.2.0-rc4",
-  "documentNamespace": "https://opensolid.nuraslabs.local/spdx/f4e7acac-c43e-4f50-980d-bcf754996d97",
+  "documentNamespace": "https://opensolid.nuraslabs.local/spdx/ee256707-8d79-4fdc-8bc3-bd6a69012e6e",
   "creationInfo": {
-    "created": "2026-12-29T22:32:24.109340Z",
+    "created": "2026-12-30T15:08:24.492161Z",
     "creators": [
       "Tool: opensolid-generate_sbom.py"
     ]

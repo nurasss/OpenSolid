@@ -135,6 +135,7 @@ from app.services.transfer_service import (
     propose_transfer,
     reject_transfer,
     serialize_transfer,
+    source_moved_on,
 )
 from app.worker import enqueue_job
 
@@ -158,7 +159,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenSolid API",
-    version="1.2.0-rc5",
+    version="1.2.0-rc6",
     description="NURAS LABS Wave 5 Parametric 3D CAD & Assembly Engine API",
     lifespan=lifespan,
 )
@@ -598,7 +599,7 @@ def healthz() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "opensolid-api",
-        "version": "1.2.0-rc5",
+        "version": "1.2.0-rc6",
         "localMode": is_local_mode(),
         "instance": os.environ.get("OPENSOLID_INSTANCE"),  # lets the desktop shell know its own server
         "timeUtc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
@@ -616,7 +617,7 @@ def readyz(db: Session = Depends(get_db)) -> JSONResponse:
         return JSONResponse(status_code=503, content={"status": "unavailable", "db": "down"})
     return JSONResponse(
         status_code=200,
-        content={"status": "ready", "db": "ok", "version": "1.2.0-rc5", "localMode": is_local_mode()},
+        content={"status": "ready", "db": "ok", "version": "1.2.0-rc6", "localMode": is_local_mode()},
     )
 
 
@@ -1956,7 +1957,9 @@ def api_list_transfers(
     if project_id:
         stmt = stmt.where(Transfer.project_id == project_id)
     stmt = stmt.order_by(Transfer.created_at.desc())
-    return [serialize_transfer(t) for t in db.execute(stmt).scalars().all()]
+    return [
+        {**serialize_transfer(t), "isStale": t.is_stale or source_moved_on(db, t)} for t in db.execute(stmt).scalars().all()
+    ]
 
 
 @app.post("/v1/transfers")
