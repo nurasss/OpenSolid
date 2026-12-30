@@ -66,7 +66,8 @@ def test_auth_logout_revokes_token_and_disabled_user_blocked(monkeypatch: pytest
                 db.commit()
 
 
-def test_readyz_endpoint() -> None:
+def test_readyz_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENSOLID_LOCAL_MODE", "true")
     with TestClient(app) as c:
         r = c.get("/readyz")
         assert r.status_code == 200

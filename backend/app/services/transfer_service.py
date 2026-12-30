@@ -646,6 +646,16 @@ def propose_transfer(
     return 201, serialize_transfer(tr)
 
 
+def source_moved_on(db: Session, tr: Transfer) -> bool:
+    """The object of this organization that a waiting proposal was made from has a newer revision by now."""
+    if tr.status != "proposed" or tr.source_app != "OpenSolid":
+        return False
+    current = db.scalar(
+        select(Artifact.current_rev).where(Artifact.org_id == tr.org_id, Artifact.artifact_id == tr.source_artifact_id)
+    )
+    return current is not None and current > tr.source_rev
+
+
 def _decide(db: Session, tr: Transfer, **values: Any) -> bool:
     """Take the proposal, if it is still one. Of two decisions made at once only the first finds it (D4)."""
     taken = db.execute(
@@ -689,7 +699,7 @@ def accept_transfer(
     if tr.status != "proposed":
         return _already_decided(principal, tr, "accepted")
     # Recheck pending records created before history tracking was introduced.
-    if tr.is_stale or (
+    if tr.is_stale or source_moved_on(db, tr) or (
         tr.route_id == "X26"
         and _sheet_superseded(db, tr.org_id, tr.project_id, tr.source_artifact_id, tr.source_rev)
     ):

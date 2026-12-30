@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+import pytest
 from sqlalchemy import select
 
 from app.db import session as db_sess
@@ -72,3 +73,21 @@ def test_accept_and_reject_at_once_leave_one_decision(client_ctx, monkeypatch) -
         with db_sess.SessionLocal() as db:
             status = db.get(Transfer, transfer).status
         assert status in ("accepted", "rejected") and _outbox(transfer) == (status == "accepted")
+
+
+@pytest.mark.parametrize("route", ["X27", "X33"])
+def test_a_waiting_proposal_of_an_older_revision_is_not_accepted(client_ctx, route: str) -> None:
+    client, _ = client_ctx
+    from test_routes_x26_to_x34 import ROUTE_CASES, _envelope
+
+    _, source, target, kind, payload = next(c for c in ROUTE_CASES if c[0] == route)
+    part = "part_plate_01"
+    made = client.post("/v1/transfers", headers=ADMIN, json=_envelope(source, target, kind, payload, artifact_id=part, rev=1))
+    assert made.status_code == 201 and made.json()["isStale"] is False, made.text
+    snapshot = client.get(f"/v1/artifacts/{part}", headers=ADMIN).json()["snapshot"]
+    assert client.post(f"/v1/artifacts/{part}/revisions", headers=ADMIN, json={"snapshot": snapshot}).status_code == 201
+    [seen] = [t for t in client.get("/v1/transfers", headers=ADMIN).json() if t["transferId"] == made.json()["transferId"]]
+    assert seen["isStale"] is True
+    r = client.post(f"/v1/transfers/{seen['transferId']}/accept", headers=ADMIN)
+    assert (r.status_code, r.json()["code"]) == (412, "STALE_TRANSFER_REVISION")
+    assert client.post(f"/v1/transfers/{seen['transferId']}/reject", headers=ADMIN).json()["status"] == "rejected"

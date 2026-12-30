@@ -44,7 +44,11 @@ def lock_data_dir(data_dir: Path) -> IO[str]:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         handle.close()
-        raise RuntimeError("OpenSolid is already running with this data folder.") from exc
+        raise RuntimeError(
+            "OpenSolid уже запущен с этой папкой данных.\n"
+            "OpenSolid осы деректер қалтасымен іске қосылған.\n"
+            "OpenSolid is already running with this data folder."
+        ) from exc
     return handle
 
 
@@ -62,7 +66,7 @@ def listen(port: int) -> socket.socket:
             return sock
         except OSError:
             sock.close()
-    raise RuntimeError("No local port is free.")
+    raise RuntimeError("Нет свободного локального порта.\nБос жергілікті порт жоқ.\nNo local port is free.")
 
 
 def _redirect_output(data_dir: Path) -> IO[str]:

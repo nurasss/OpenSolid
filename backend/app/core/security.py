@@ -93,7 +93,8 @@ def revoke_session_token(token: str) -> None:
 
 
 def is_local_mode() -> bool:
-    return os.environ.get("OPENSOLID_LOCAL_MODE", "true").lower() in ("1", "true", "yes")
+    """Local mode trusts the headers of the caller, so it has to be asked for: a server started without the setting refuses."""
+    return os.environ.get("OPENSOLID_LOCAL_MODE", "false").lower() in ("1", "true", "yes")
 
 
 @dataclass(frozen=True)
