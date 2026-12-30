@@ -1,7 +1,7 @@
 import { ApiProblemError, type ApiAuth } from './api';
 import { loadOutbox } from './outbox';
 import { queueBarrier } from './queueBarrier';
-import { queueCopied } from './queueMirror';
+import { isGone, queueCopied } from './queueMirror';
 import { afterFailure, isWaiting, nextToSend, untilNext, type Trigger } from './retryPolicy';
 import type { OutboxEntry } from './types';
 
@@ -33,7 +33,7 @@ export class OutboxSender {
   private lockWait = new AbortController();
   private readonly direct = new Map<string, (outcome: Outcome) => void>();
 
-  constructor(private readonly port: SenderPort, private readonly barrier = queueBarrier()) {}
+  constructor(private readonly port: SenderPort, private readonly barrier = queueBarrier(), private readonly gone = isGone) {}
 
   start(): void {
     this.running = true;
@@ -100,8 +100,13 @@ export class OutboxSender {
         const auth = this.port.auth();
         const entry = auth && nextToSend(loadOutbox(), auth, Date.now(), trigger);
         if (!auth || !entry) return;
+        if (await this.gone(entry.id)) {
+          this.port.change((all) => all.filter((e) => e.id !== entry.id));
+          continue;
+        }
         // One failure ends the round: the rest of the queue has to wait behind this edit
         const outcome = await this.send(auth, entry);
+        await queueCopied(); // what became of the edit is known to every window before the lock is passed on
         await this.barrier.publish();
         if (outcome === 'waiting') return;
       }

@@ -2,7 +2,16 @@ import type { ApiAuth } from './api';
 import { copyQueue } from './queueMirror';
 import type { OutboxEntry } from './types';
 
+/** The queue of earlier releases: one list of everything. It is read, moved to keys of their own and removed */
 export const OUTBOX_KEY = 'opensolid_offline_outbox_v1';
+
+/**
+ * One key per edit. Windows run in separate processes and see each other's writes a little late; a window that wrote
+ * the whole queue back brought delivered edits to life again and dropped the ones it had not seen (SLD-OUTBOX-TWICE).
+ */
+export const ENTRY_KEY = 'opensolid_outbox_v2:';
+
+export const isOutboxKey = (key: string | null): boolean => key === null || key === OUTBOX_KEY || key.startsWith(ENTRY_KEY);
 
 export function parsePartIdFromPath(path: string): string {
   const m = path.match(/^\/v1\/(?:parts|artifacts)\/([^/?]+)/);
@@ -50,6 +59,7 @@ function normalizeEntry(raw: Partial<OutboxEntry>): OutboxEntry {
     serverErrors: typeof raw.serverErrors === 'number' ? raw.serverErrors : undefined,
     rejectedCredential: raw.rejectedCredential,
     status: artifactId ? status : 'needs_resolution',
+    seq: typeof raw.seq === 'number' ? raw.seq : undefined,
     lastError: artifactId ? raw.lastError : 'Missing explicit target artifactId; manual resolution required.',
     conflictId: raw.conflictId,
   };
@@ -78,30 +88,58 @@ function keepDamaged(raw: string): boolean {
   }
 }
 
-/** `blocked`: storage holds something unreadable that could not be copied aside, so it must not be written over */
-function readStored(): { entries: OutboxEntry[]; blocked: boolean } {
-  const raw = localStorage.getItem(OUTBOX_KEY);
-  let parsed: unknown = [];
-  try {
-    parsed = JSON.parse(raw || '[]');
-  } catch {
-    parsed = null;
-  }
-  const readable = Array.isArray(parsed) && parsed.every((item) => item && typeof item === 'object' && !Array.isArray(item));
-  const blocked = !readable && raw !== null && !keepDamaged(raw);
-  if (!Array.isArray(parsed)) return { entries: [], blocked };
-  const seen = new Set<string>();
+interface Stored {
+  entries: OutboxEntry[];
+  /** Edits that already lie under a key of their own */
+  own: Set<string>;
+  /** The old list holds something unreadable that could not be copied aside, so it must not be removed */
+  blocked: boolean;
+}
+
+const isRecord = (item: unknown): item is Partial<OutboxEntry> => !!item && typeof item === 'object' && !Array.isArray(item);
+
+const byOrder = (a: OutboxEntry, b: OutboxEntry) =>
+  (a.seq ?? 0) - (b.seq ?? 0) || (a.createdAtUtc ?? '').localeCompare(b.createdAtUtc ?? '') || a.id.localeCompare(b.id);
+
+function readStored(): Stored {
   const entries: OutboxEntry[] = [];
-  for (const item of parsed) {
-    if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const norm = normalizeEntry(item as Partial<OutboxEntry>);
-      if (!seen.has(norm.idempotencyKey)) {
-        seen.add(norm.idempotencyKey);
-        entries.push(norm);
-      }
+  const own = new Set<string>();
+  const seen = new Set<string>();
+  const take = (entry: OutboxEntry) => {
+    if (seen.has(entry.idempotencyKey)) return;
+    seen.add(entry.idempotencyKey);
+    entries.push(entry);
+  };
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    const raw = key?.startsWith(ENTRY_KEY) ? localStorage.getItem(key) : null;
+    if (key === null || raw === null) continue;
+    let item: unknown = null;
+    try {
+      item = JSON.parse(raw);
+    } catch {
+      /* not readable */
     }
+    if (!isRecord(item)) {
+      keepDamaged(raw);
+      continue;
+    }
+    own.add(key.slice(ENTRY_KEY.length));
+    take(normalizeEntry(item));
   }
-  return { entries, blocked };
+
+  const raw = localStorage.getItem(OUTBOX_KEY);
+  let list: unknown = [];
+  try {
+    list = JSON.parse(raw || '[]');
+  } catch {
+    list = null;
+  }
+  const readable = Array.isArray(list) && list.every(isRecord);
+  const blocked = !readable && raw !== null && !keepDamaged(raw);
+  // They were made before everything that has a key of its own
+  if (Array.isArray(list)) list.forEach((item, i) => isRecord(item) && take({ ...normalizeEntry(item), seq: i - list.length }));
+  return { entries: entries.sort(byOrder), own, blocked };
 }
 
 type Change = (entries: OutboxEntry[]) => OutboxEntry[];
@@ -109,24 +147,38 @@ type Change = (entries: OutboxEntry[]) => OutboxEntry[];
 /** Changes storage refused to take: repeated over what is stored until a write succeeds */
 let unsaved: Change[] = [];
 
+/** A new edit goes behind all others, also behind those another window has added meanwhile */
+function numbered(entries: OutboxEntry[]): OutboxEntry[] {
+  let last = Math.max(0, ...entries.map((e) => e.seq ?? 0));
+  return entries.map((e) => (e.seq === undefined ? { ...e, seq: ++last } : e));
+}
+
 export function loadOutbox(): OutboxEntry[] {
-  return unsaved.reduce((entries, change) => change(entries), readStored().entries);
+  return numbered(unsaved.reduce((entries, change) => change(entries), readStored().entries));
 }
 
 /**
- * The outbox is shared by all windows of the profile, so every change is applied to what is stored
- * now, never to a copy a window has been holding. `saved: false` means the edit lives only in memory.
+ * The outbox is shared by all windows of the profile, so only what this change adds, alters or removes is written;
+ * the edits of other windows are not touched. `saved: false` means the edit lives only in memory.
  */
 export function changeOutbox(change: Change): {
   entries: OutboxEntry[];
   saved: boolean;
 } {
-  const entries = change(loadOutbox());
+  const stored = readStored();
+  const entries = numbered(change(numbered(unsaved.reduce((all, earlier) => earlier(all), stored.entries))));
+  const left = new Set(entries.map((e) => e.id));
+  const removed = stored.entries.map((e) => e.id).filter((id) => !left.has(id));
+  // A change returns the edits it leaves alone as they are, the same objects
+  const alike = new Set(stored.entries);
+  const altered = entries.filter((e) => !alike.has(e) || !stored.own.has(e.id));
   // Also when localStorage refuses the write: the copy is then all that outlives the window
-  copyQueue(entries);
+  copyQueue(altered, removed, loadOutbox);
   try {
-    if (readStored().blocked) throw new Error('unreadable queue without a copy');
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries));
+    if (stored.blocked) throw new Error('unreadable queue without a copy');
+    for (const id of removed) localStorage.removeItem(ENTRY_KEY + id);
+    for (const e of altered) localStorage.setItem(ENTRY_KEY + e.id, JSON.stringify(e));
+    localStorage.removeItem(OUTBOX_KEY);
     unsaved = [];
     return { entries, saved: true };
   } catch {

@@ -37,7 +37,10 @@ ENGINE = os.environ.get("OPENSOLID_E2E_BROWSER", "chromium")
 CHROMIUM_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader",
                  "--enable-unsafe-swiftshader"]
 PART = "part_plate_01"
-OUTBOX = "opensolid_offline_outbox_v1"
+OUTBOX = "opensolid_offline_outbox_v1"  # the one list of releases before 1.2.0-rc6, still imported
+ENTRY = "opensolid_outbox_v2:"  # one key per edit
+QUEUE = f"""(() => Object.keys(localStorage).filter((k) => k.startsWith('{ENTRY}'))
+    .map((k) => JSON.parse(localStorage.getItem(k))).sort((a, b) => a.seq - b.seq))()"""
 expect.set_options(timeout=20000)  # software rendering and OCCT on a busy machine
 
 
@@ -148,7 +151,10 @@ def stand(tmp_path: Path) -> Iterator[Stand]:
             yield s
             assert not s.page_errors, s.page_errors
             assert not s.server_errors, s.server_errors
-            assert "Traceback" not in (tmp_path / "server.log").read_text()
+            log = (tmp_path / "server.log").read_text(errors="replace")
+            # Windows: asyncio reports a browser that hangs up in the middle of a connection
+            log = re.sub(r"Exception in callback _Proactor.*?ConnectionResetError[^\n]*\n", "", log, flags=re.S)
+            assert "Traceback" not in log, log[-2000:]
         finally:
             s.close()
 
@@ -164,7 +170,7 @@ def edit(page: Page, h: float) -> None:
 
 
 def stored(page: Page) -> list[dict[str, Any]]:
-    return page.evaluate(f"() => JSON.parse(localStorage.getItem('{OUTBOX}') || '[]')")
+    return page.evaluate(f"() => {QUEUE}")
 
 
 def show_revisions(page: Page) -> None:
@@ -338,7 +344,7 @@ def test_edit_refused_for_lack_of_rights_is_kept(stand: Stand) -> None:
     grant = lambda role: s.api("/v1/memberships", {"userId": "usr_local_admin", "role": role}, user="usr_boss", role="admin")  # noqa: E731
     grant("reader")
     edit(a, 14)
-    a.wait_for_function(f"() => JSON.parse(localStorage.getItem('{OUTBOX}') || '[]')[0]?.status === 'stopped_403'")
+    a.wait_for_function(f"() => {QUEUE}[0]?.status === 'stopped_403'")
     assert height(stored(a)[0]["body"]) == 14
     grant("editor")
     a = s.restart(a)
@@ -393,10 +399,9 @@ def test_other_user_and_lost_rights_do_not_reveal_the_edit(stand: Stand) -> None
     # An edit another user left in the same browser profile
     a.evaluate(
         f"""() => {{
-            const q = JSON.parse(localStorage.getItem('{OUTBOX}'));
-            q.push({{...q[0], id: 'obx-other', idempotencyKey: 'other', userId: 'usr_other', artifactId: 'part_secret',
-                     conflictId: undefined, status: 'pending'}});
-            localStorage.setItem('{OUTBOX}', JSON.stringify(q));
+            const other = {{...{QUEUE}[0], id: 'obx-other', idempotencyKey: 'other', userId: 'usr_other',
+                     artifactId: 'part_secret', conflictId: undefined, status: 'pending', seq: 99}};
+            localStorage.setItem('{ENTRY}obx-other', JSON.stringify(other));
         }}"""
     )
     a = s.restart(a)

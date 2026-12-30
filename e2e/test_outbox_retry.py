@@ -11,7 +11,7 @@ import urllib.error
 from typing import Any
 
 from playwright.sync_api import Page, Route, expect
-from test_conflict_recovery import OUTBOX, PART, Stand, edit, expect_queue, height, stand, stored
+from test_conflict_recovery import OUTBOX, PART, QUEUE, Stand, edit, expect_queue, height, stand, stored
 
 __all__ = ["stand"]
 expect.set_options(timeout=60000)
@@ -40,7 +40,7 @@ class Gate:
 
 def expect_status(page: Page, status: str, attempts: int = 0) -> None:
     page.wait_for_function(
-        f"""([s, n]) => {{ const e = JSON.parse(localStorage.getItem('{OUTBOX}') || '[]')[0];
+        f"""([s, n]) => {{ const e = {QUEUE}[0];
              return e && e.status === s && e.attempts === n; }}""",
         arg=[status, attempts],
         timeout=60000,
@@ -221,7 +221,7 @@ def test_queues_of_others_are_invisible_and_untouched(stand: Stand) -> None:
     # The own queue works next to them
     gate.status = None
     edit(a, 14)
-    a.wait_for_function(f"() => JSON.parse(localStorage.getItem('{OUTBOX}')).length === 2")
+    a.wait_for_function(f"() => {QUEUE}.length === 2")
     expect_queue(a, 0)
     assert stand.part()["h"] == 14 and stored(a) == before
 
@@ -239,15 +239,20 @@ def test_two_windows_send_an_edit_once(stand: Stand) -> None:
     b.clock.pause_at(now)
     gates = [Gate(a, "drop"), Gate(b, "drop")]
     edit(a, 14)
-    expect_status(a, "pending", 1)
+    # Either window may try first, and the one where the edit was made tries at once whatever the other has met
+    a.wait_for_function(f"() => {{ const e = {QUEUE}[0]; return e && e.status === 'pending' && e.attempts >= 1; }}", timeout=60000)
     expect_queue(b, 1)
+    a.wait_for_timeout(1000)
+    refused = sum(len(gate.sent) for gate in gates)
+    assert refused in (1, 2)
     for gate in gates:
         gate.status = None
     b.clock.fast_forward(6000)
     a.clock.fast_forward(6000)
     expect_queue(a, 0)
     expect_queue(b, 0)
-    assert sum(len(gate.sent) for gate in gates) == 2
+    a.wait_for_timeout(1000)
+    assert sum(len(gate.sent) for gate in gates) == refused + 1, "the delivered edit was sent again"
     assert (stand.part()["h"], rebuilds(stand)) == (14, 1)
 
 
@@ -262,12 +267,20 @@ LATE_STORAGE = """() => {
     for (let i = 0; i < localStorage.length; i++) old[localStorage.key(i)] = get.call(localStorage, localStorage.key(i));
     return request(name, options, (lock) => {
       let looks = 0;
+      const names = Object.keys(old), isLate = () => looks < 6;
+      const size = Object.getOwnPropertyDescriptor(Storage.prototype, 'length'), key = Storage.prototype.key;
+      Object.defineProperty(Storage.prototype, 'length', { configurable: true, get() { return isLate() ? names.length : size.get.call(this); } });
+      Storage.prototype.key = function (i) { return isLate() ? (names[i] ?? null) : key.call(this, i); };
       Storage.prototype.getItem = function (key) {
         const late = key.startsWith('opensolid_') && looks < 6;
         if (key === 'opensolid_outbox_stamp') looks++;
         return late ? (old[key] ?? null) : get.call(this, key);
       };
-      return Promise.resolve(work(lock)).finally(() => { Storage.prototype.getItem = get; });
+      return Promise.resolve(work(lock)).finally(() => {
+        Storage.prototype.getItem = get;
+        Storage.prototype.key = key;
+        Object.defineProperty(Storage.prototype, 'length', size);
+      });
     });
   };
 }"""

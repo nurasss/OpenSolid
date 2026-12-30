@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiProblemError, type ApiAuth } from './api';
-import { changeOutbox, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './outbox';
+import { changeOutbox, loadOutbox, newRebuildEntry } from './outbox';
 import { OutboxSender } from './outboxSender';
 import { MAX_SERVER_ERRORS } from './retryPolicy';
 import { parseRetryAfter } from './retryAfter';
 import { authFor, type Session } from './session';
 import type { OutboxEntry } from './types';
+import { mapStorage } from './testStorage';
 
 const local = authFor(null, 'admin');
 const session = (sessionToken: string, userId = 'usr_a'): Session => ({
@@ -49,13 +50,7 @@ beforeEach(() => {
   data = new Map();
   storageFull = false;
   senders = [];
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => data.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      if (storageFull) throw new Error('quota');
-      data.set(k, v);
-    },
-  });
+  vi.stubGlobal('localStorage', mapStorage(() => data, () => storageFull));
   // Same rule as Web Locks: one holder, the others wait in order
   let tail: Promise<unknown> = Promise.resolve();
   vi.stubGlobal('navigator', {
@@ -188,7 +183,26 @@ describe('order and later edits', () => {
     expect(heights()).toEqual([14]);
     await tick(600_000);
     expect(w.sent).toHaveLength(2);
-    expect(data.has(OUTBOX_KEY)).toBe(false);
+    expect(data.size).toBe(0);
+  });
+});
+
+describe('an edit another window has delivered (SLD-OUTBOX-TWICE)', () => {
+  it('is not sent, however long localStorage goes on showing it', async () => {
+    const sent: string[] = [];
+    const [done, mine] = [entry(14), entry(15)];
+    changeOutbox((all) => [...all, done, mine]);
+    const nothing = { caughtUp: async () => {}, publish: async () => {} };
+    const sender = new OutboxSender(
+      { auth: () => local, change: (c) => void changeOutbox(c), deliver: async (_auth, e) => sent.push(e.id), settled: () => {} },
+      nothing,
+      async (id) => id === done.id,
+    );
+    senders.push(sender);
+    sender.start();
+    await tick(1000);
+    expect(sent).toEqual([mine.id]);
+    expect(loadOutbox()).toEqual([]);
   });
 });
 
@@ -205,7 +219,8 @@ describe('session, rights and users', () => {
       await tick(3_600_000);
       await w.sender.wake('now');
       expect(w.sent).toHaveLength(1);
-      expect(data.get(OUTBOX_KEY)).not.toContain('tok_old');
+      expect(data.size).toBeGreaterThan(0);
+      expect([...data.values()].join()).not.toContain('tok_old');
 
       w.auth = authFor(session('t2', 'usr_b'), '');
       await w.sender.wake('now');

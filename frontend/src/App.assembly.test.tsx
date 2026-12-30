@@ -1,3 +1,4 @@
+import { mapStorage } from './lib/testStorage';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -42,7 +43,7 @@ let sent: { method: string; path: string; headers: Record<string, string>; body:
 let refuseSave: number | null;
 let root: Root;
 let host: HTMLElement;
-let stored: Record<string, string>;
+let stored: Map<string, string>;
 
 const settle = async () => {
   for (let i = 0; i < 8; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -62,8 +63,8 @@ const saves = () => sent.filter((s) => s.path === '/v1/artifacts/asm/revisions')
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  stored = {};
-  vi.stubGlobal('localStorage', { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } });
+  stored = new Map();
+  vi.stubGlobal('localStorage', mapStorage(() => stored));
   sent = [];
   refuseSave = null;
   const asm = assembly();
@@ -161,7 +162,7 @@ it('keeps a refused edit for a comparison of versions', async () => {
   refuseSave = 412;
   await click('[data-testid="mate-delete"]');
   await click('[data-testid="asm-save"]');
-  const queue = JSON.parse(stored.opensolid_offline_outbox_v1);
+  const queue = [...stored].filter(([k]) => k.startsWith('opensolid_outbox_v2:')).map(([, v]) => JSON.parse(v));
   expect(queue).toMatchObject([{ status: 'needs_resolution', conflictId: 'c1', operationKind: 'create_revision' }]);
   expect(queue[0].body.snapshot.mates).toEqual([]);
 });

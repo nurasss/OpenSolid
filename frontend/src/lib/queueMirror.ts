@@ -12,7 +12,10 @@ import type { OutboxEntry } from './types';
 
 export interface CopyStore {
   read: () => Promise<OutboxEntry[]>;
-  write: (entries: OutboxEntry[]) => Promise<void>;
+  /** `put` is asked when the disk is ready to write, so it is what the queue holds then */
+  write: (put: () => OutboxEntry[], removed: string[]) => Promise<void>;
+  /** Was this edit delivered or discarded, by any window? */
+  gone: (id: string) => Promise<boolean>;
 }
 
 /** An unsent draft as it lies on disk; `value` null: sent or discarded at that time */
@@ -26,6 +29,11 @@ export interface DraftCopy {
   writeDraft: (key: string, record: DraftRecord) => Promise<boolean>;
   readDrafts: (prefix: string) => Promise<[string, DraftRecord][]>;
 }
+
+const EDIT = 'outbox:';
+/** An edit that has left the queue leaves its id and the time here: committed at once for every window */
+const GONE = 'gone:';
+const GONE_FOR_MS = 30 * 86_400_000;
 
 /** A storage that does not answer must not stop the application or the queue */
 const PATIENCE_MS = 3000;
@@ -74,13 +82,40 @@ function indexedDbCopy(): (CopyStore & DraftCopy) | null {
       transaction.onerror = transaction.onabort = () => reject(transaction.error);
     });
   return {
-    read: async () => {
-      const kept: unknown = await run('readonly', (store) => store.get('outbox'));
-      return Array.isArray(kept) ? (kept as OutboxEntry[]) : [];
-    },
-    write: async (entries) => {
-      await run('readwrite', (store) => store.put(entries, 'outbox'));
-    },
+    read: () =>
+      run('readwrite', (store) => {
+        // Earlier releases kept one list: every edit moves to a key of its own, in the same transaction
+        const list = store.get('outbox');
+        const kept = store.getAll(IDBKeyRange.bound(EDIT, `${EDIT}\uffff`)) as IDBRequest<OutboxEntry[]>;
+        const range = IDBKeyRange.bound(GONE, `${GONE}\uffff`);
+        const left = store.getAllKeys(range);
+        const times = store.getAll(range) as IDBRequest<number[]>;
+        times.onsuccess = () =>
+          times.result.forEach((at, i) => {
+            if (at < Date.now() - GONE_FOR_MS) store.delete(left.result[i]);
+          });
+        list.onsuccess = () => {
+          if (!Array.isArray(list.result)) return;
+          for (const e of list.result as OutboxEntry[]) if (e?.id) store.put(e, EDIT + e.id);
+          store.delete('outbox');
+        };
+        return () => {
+          const gone = new Set(left.result.map(String));
+          return [...(Array.isArray(list.result) ? (list.result as OutboxEntry[]) : []), ...kept.result].filter(
+            (e) => !gone.has(GONE + e?.id),
+          );
+        };
+      }),
+    write: (put, removed) =>
+      run('readwrite', (store) => {
+        for (const e of put()) store.put(e, EDIT + e.id);
+        for (const id of removed) {
+          store.delete(EDIT + id);
+          store.put(Date.now(), GONE + id);
+        }
+        return () => undefined;
+      }),
+    gone: async (id) => (await run('readonly', (store) => store.count(GONE + id))) > 0,
     writeDraft: (key, record) =>
       confirmed(
         run('readwrite', (store) => {
@@ -112,13 +147,34 @@ let written: Promise<boolean> = Promise.resolve(true);
 
 const confirmed = (job: Promise<unknown>): Promise<boolean> => inTime(job.then(() => true), false);
 
-export function copyQueue(entries: OutboxEntry[], to: CopyStore | null = store): void {
-  if (to) written = confirmed(to.write(entries));
+/** False until a copy has succeeded: what the window was opened with, or what a full disk refused, is not known to be there */
+let complete = false;
+
+/** `altered` and `removed` by the latest change; `all` gives the whole queue when the copy may lack more than that */
+export function copyQueue(
+  altered: OutboxEntry[],
+  removed: string[],
+  all: () => OutboxEntry[],
+  to: CopyStore | null = store,
+): void {
+  if (!to) return;
+  const whole = !complete;
+  const job = confirmed(to.write(whole ? all : () => altered, removed));
+  written = job;
+  void job.then((taken) => {
+    if (!taken) complete = false;
+    else if (whole && written === job) complete = true;
+  });
 }
 
 /** Waits for the latest copy, an edit is sent only after that. false: the disk did not take it, or did not answer */
 export function queueCopied(): Promise<boolean> {
   return written;
+}
+
+/** Asked under the sending lock. `localStorage` may still show an edit that another window has delivered */
+export function isGone(id: string, from: CopyStore | null = store): Promise<boolean> {
+  return from ? inTime(from.gone(id), false) : Promise.resolve(false);
 }
 
 /** Before the first screen: edits `localStorage` no longer holds return to the queue */
@@ -128,8 +184,5 @@ export async function restoreQueue(from: CopyStore | null = store): Promise<void
   const present = new Set(loadOutbox().map((e) => e.idempotencyKey));
   const lost = kept.filter((e) => e && e.idempotencyKey && !present.has(e.idempotencyKey));
   if (lost.length === 0) return;
-  changeOutbox((all) =>
-    [...all, ...lost.filter((e) => !all.some((x) => x.idempotencyKey === e.idempotencyKey))]
-      .sort((a, b) => (a.createdAtUtc ?? '').localeCompare(b.createdAtUtc ?? '')),
-  );
+  changeOutbox((all) => [...all, ...lost.filter((e) => !all.some((x) => x.idempotencyKey === e.idempotencyKey))]);
 }

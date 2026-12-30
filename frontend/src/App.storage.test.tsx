@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { mapStorage } from './lib/testStorage';
 import { changeOutbox, loadOutbox, newRebuildEntry } from './lib/outbox';
 import { authFor } from './lib/session';
 
@@ -11,6 +12,7 @@ vi.mock('./components/Viewport3D', () => ({ Viewport3D: () => null }));
 const disk = vi.hoisted(() => ({ takes: true }));
 vi.mock('./lib/queueMirror', () => ({
   copyQueue: () => {},
+  isGone: async () => false,
   queueCopied: () => Promise.resolve(disk.takes),
   diskTakes: () => Promise.resolve(disk.takes),
 }));
@@ -22,10 +24,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const data = new Map<string, string>();
   // Like a web view on a full disk: every write is accepted and nothing says it will be lost
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => data.get(k) ?? null,
-    setItem: (k: string, v: string) => void data.set(k, v),
-  });
+  vi.stubGlobal('localStorage', mapStorage(() => data));
   vi.stubGlobal('fetch', async (path: string) =>
     path.endsWith('/rebuild')
       ? new Response(JSON.stringify({ code: 'E503', detail: '' }), { status: 503 })

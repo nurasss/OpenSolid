@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { mapStorage } from './lib/testStorage';
 
 vi.mock('./components/Viewport3D', () => ({ Viewport3D: () => <output /> }));
 
@@ -18,7 +19,7 @@ let host: HTMLElement;
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
+  vi.stubGlobal('localStorage', mapStorage(() => new Map()));
   const parts: Record<string, unknown> = {
     p1: part('p1', [op('base', 30), op('boss', 7)]),
     p2: part('p2', [op('base', 55)]),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { changeOutbox, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './outbox';
+import { changeOutbox, loadOutbox, newRebuildEntry } from './outbox';
 import { copyQueue, queueCopied, restoreQueue, type CopyStore } from './queueMirror';
 import type { OutboxEntry } from './types';
 
@@ -11,8 +11,10 @@ function copy(): CopyStore & { kept: OutboxEntry[] } {
   const store = {
     kept: [] as OutboxEntry[],
     read: async () => store.kept,
-    write: async (entries: OutboxEntry[]) => {
-      store.kept = entries;
+    gone: async () => false,
+    write: async (put: () => OutboxEntry[], removed: string[]) => {
+      const fresh = put();
+      store.kept = [...store.kept.filter((e) => !removed.includes(e.id) && !fresh.some((f) => f.id === e.id)), ...fresh];
     },
   };
   return store;
@@ -25,9 +27,9 @@ describe('copy of the queue (LOC-02)', () => {
     const disk = copy();
     const entry = edit(14);
     changeOutbox((all) => [...all, entry]);
-    copyQueue(loadOutbox(), disk);
+    copyQueue([], [], loadOutbox, disk);
     await queueCopied();
-    localStorage.removeItem(OUTBOX_KEY); // the crash came before the web view wrote it
+    localStorage.clear(); // the crash came before the web view wrote it
     await restoreQueue(disk);
     await restoreQueue(disk);
     expect(loadOutbox().map((e) => e.idempotencyKey)).toEqual([entry.idempotencyKey]);
@@ -37,9 +39,9 @@ describe('copy of the queue (LOC-02)', () => {
     const disk = copy();
     changeOutbox((all) => [...all, edit(1)]);
     disk.kept = loadOutbox();
-    const before = localStorage.getItem(OUTBOX_KEY);
+    const before = JSON.stringify({ ...localStorage });
     await restoreQueue(disk);
-    expect(localStorage.getItem(OUTBOX_KEY)).toBe(before);
+    expect(JSON.stringify({ ...localStorage })).toBe(before);
   });
 
   it('does not stop the start when the copy cannot be read', async () => {
@@ -49,19 +51,34 @@ describe('copy of the queue (LOC-02)', () => {
   });
 });
 
+describe('what is written to the copy', () => {
+  it('is the change alone, and everything again after a refusal', async () => {
+    const [one, two] = [edit(1), edit(2)];
+    const disk = copy();
+    copyQueue([], [], () => [one], { ...copy(), write: () => Promise.reject(null) });
+    await queueCopied();
+    copyQueue([two], [], () => [one, two], disk);
+    await queueCopied();
+    expect(disk.kept).toEqual([one, two]);
+    copyQueue([], [one.id], () => [one, two], disk); // this window has not seen yet what happened to the others
+    await queueCopied();
+    expect(disk.kept).toEqual([two]);
+  });
+});
+
 describe('a copy the disk did not take (SLD-DISK-FULL)', () => {
   const full = () => Promise.reject(null); // what an aborted transaction gives on a full disk
 
   it('is not reported as saved, and the next good write is', async () => {
-    copyQueue([], { ...copy(), write: full });
+    copyQueue([], [], () => [], { ...copy(), write: full });
     expect(await queueCopied()).toBe(false);
-    copyQueue([], copy());
+    copyQueue([], [], () => [], copy());
     expect(await queueCopied()).toBe(true);
   });
 
   it('is not reported as saved when the storage does not answer', async () => {
     vi.useFakeTimers();
-    copyQueue([], { ...copy(), write: () => new Promise<void>(() => {}) });
+    copyQueue([], [], () => [], { ...copy(), write: () => new Promise<void>(() => {}) });
     const answer = queueCopied();
     await vi.advanceTimersByTimeAsync(3000);
     expect(await answer).toBe(false);

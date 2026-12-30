@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { mapStorage } from './lib/testStorage';
 
 vi.mock('./components/Viewport3D', () => ({
   Viewport3D: (p: { selectedFaceRef: string | null; hintFaceRef: string | null }) => (
@@ -33,7 +34,7 @@ let host: HTMLElement;
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined });
+  vi.stubGlobal('localStorage', mapStorage(() => new Map()));
   URL.createObjectURL = () => 'blob:x';
   URL.revokeObjectURL = () => undefined;
   saved = [];

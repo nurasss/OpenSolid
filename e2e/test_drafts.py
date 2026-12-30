@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from playwright.sync_api import expect
-from test_conflict_recovery import OUTBOX, Stand, stand
+from test_conflict_recovery import ENTRY, OUTBOX, Stand, stand
 
 __all__ = ["stand"]
 expect.set_options(timeout=60000)
@@ -102,7 +102,35 @@ def test_a_queued_edit_that_local_storage_lost_comes_back(stand: Stand) -> None:
     expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
     a.wait_for_timeout(300)  # the copy is committed within milliseconds
     # What a crash does to a desktop web view: localStorage had not reached the disk
-    a.evaluate(f"localStorage.removeItem('{OUTBOX}')")
+    a.evaluate(f"Object.keys(localStorage).filter((k) => k.startsWith('{ENTRY}')).forEach((k) => localStorage.removeItem(k))")
     a.reload()
     expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
+    assert not stand.page_errors
+
+
+def test_the_copy_of_an_earlier_release_moves_over_once(stand: Stand) -> None:
+    """Up to 1.2.0-rc5 the copy in IndexedDB was one list. An edit in it is sent once and does not come back."""
+    a = stand.open()
+    a.get_by_test_id("offline-toggle").click()
+    a.get_by_test_id("cmd-input").fill("height 14")
+    a.get_by_test_id("cmd-input").press("Enter")
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
+    a.evaluate(
+        f"""() => new Promise((done, bad) => {{
+          const entry = Object.keys(localStorage).filter((k) => k.startsWith('{ENTRY}')).map((k) => {{
+            const e = JSON.parse(localStorage.getItem(k)); localStorage.removeItem(k); delete e.seq; return e; }});
+          const open = indexedDB.open('opensolid-queue', 1);
+          open.onsuccess = () => {{
+            const t = open.result.transaction('copy', 'readwrite'), s = t.objectStore('copy');
+            s.clear(); s.put(entry, 'outbox'); t.oncomplete = () => done(null); t.onabort = bad; }}; }})"""
+    )
+    a.reload()
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 1")
+    a.get_by_test_id("offline-toggle").click()
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 0")
+    version = stand.api("/v1/artifacts/part_plate_01")["snapshotVersion"]
+    a = stand.restart(a)
+    expect(a.get_by_test_id("outbox-count")).to_contain_text(": 0")
+    a.wait_for_timeout(1500)
+    assert stand.part()["h"] == 14 and stand.api("/v1/artifacts/part_plate_01")["snapshotVersion"] == version
     assert not stand.page_errors

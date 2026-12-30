@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { mapStorage } from './lib/testStorage';
 import { changeOutbox, loadOutbox, newRebuildEntry } from './lib/outbox';
 import { authFor, type Session } from './lib/session';
 
@@ -26,10 +27,7 @@ let rebuildStatus: number;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const data = new Map<string, string>();
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => data.get(k) ?? null,
-    setItem: (k: string, v: string) => void data.set(k, v),
-  });
+  vi.stubGlobal('localStorage', mapStorage(() => data));
   calls = [];
   rebuildStatus = 200;
   vi.stubGlobal('fetch', async (path: string, init: RequestInit = {}) => {

@@ -30,7 +30,7 @@ import {
 } from './lib/faceSelection';
 import { loadDrafts, saveDraft } from './lib/drafts';
 import { explainNetwork, explainProblem } from './lib/serverText';
-import { changeOutbox, damagedRecords, fnv1aHex, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry, OUTBOX_KEY } from './lib/outbox';
+import { changeOutbox, damagedRecords, fnv1aHex, isOutboxKey, isOwnEntry, loadOutbox, newRebuildEntry, newRevisionEntry } from './lib/outbox';
 import { OutboxSender, type Outcome } from './lib/outboxSender';
 import { queueCopied } from './lib/queueMirror';
 import { can } from './lib/permissions';
@@ -403,7 +403,7 @@ function Workspace({ session }: { session: Session | null }) {
   // Another window of the same profile changed the shared outbox
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== OUTBOX_KEY) return;
+      if (!isOutboxKey(e.key)) return;
       setOutbox(loadOutbox());
       void sender.wake('schedule');
     };

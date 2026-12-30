@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeOutbox, isOwnEntry, loadOutbox, newRebuildEntry, OUTBOX_KEY } from './outbox';
+import { changeOutbox, isOwnEntry, loadOutbox, newRebuildEntry } from './outbox';
+import { mapStorage } from './testStorage';
 
 const auth = { orgId: 'org_a', userId: 'usr_a' };
 const target = { projectId: 'p1', artifactId: 'part_1', baseRev: 1, snapshotVersion: 3 };
@@ -12,13 +13,7 @@ describe('persisted edits', () => {
   beforeEach(() => {
     data = new Map();
     full = false;
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => data.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        if (full) throw new Error('quota');
-        data.set(k, v);
-      },
-    });
+    vi.stubGlobal('localStorage', mapStorage(() => data, () => full));
   });
 
   it('survives a reload with author, project, document, versions and conflict', () => {
@@ -46,6 +41,6 @@ describe('persisted edits', () => {
     const res = changeOutbox((all) => [...all, entry()]);
     expect(res.saved).toBe(false);
     expect(res.entries).toHaveLength(1);
-    expect(data.has(OUTBOX_KEY)).toBe(false);
+    expect(data.size).toBe(0);
   });
 });

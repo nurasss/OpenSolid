@@ -260,6 +260,8 @@ export interface OutboxEntry {
   path: string;
   body: { features?: unknown[]; sketches?: Record<string, SketchDoc>; snapshot?: unknown };
   idempotencyKey: string;
+  /** Place in the queue; given when the edit is first stored */
+  seq?: number;
   fingerprint?: string;
   createdAtUtc?: string;
   attempts: number;
