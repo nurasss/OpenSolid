@@ -56,14 +56,23 @@ function indexedDbCopy(): (CopyStore & DraftCopy) | null {
   };
   const run = async <T,>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | (() => T)): Promise<T> => {
     const db = await open();
-    return new Promise<T>((resolve, reject) => {
+    try {
+      return await inTransaction(db, mode, work);
+    } catch (err) {
+      // After a disk error the browser closes the connection and it never works again: the next try opens a new one
+      opening = null;
+      db.close();
+      throw err;
+    }
+  };
+  const inTransaction = <T,>(db: IDBDatabase, mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | (() => T)) =>
+    new Promise<T>((resolve, reject) => {
       // "strict": complete means on disk, not only handed to the engine
       const transaction = db.transaction('copy', mode, { durability: 'strict' });
       const request = work(transaction.objectStore('copy'));
       transaction.oncomplete = () => resolve(typeof request === 'function' ? request() : request.result);
       transaction.onerror = transaction.onabort = () => reject(transaction.error);
     });
-  };
   return {
     read: async () => {
       const kept: unknown = await run('readonly', (store) => store.get('outbox'));
